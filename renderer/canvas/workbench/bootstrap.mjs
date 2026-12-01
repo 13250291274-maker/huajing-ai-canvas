@@ -1059,8 +1059,19 @@ export function installWorkbench(windowObject = globalThis) {
     if (action.includes("refinement") || action === "restore-refinements") {
       return handleRefinementAction(action, payload);
     }
-    if (["save-creation-recipe", "extract-creation-recipe", "start-recipe-batch",
-      "resume-recipe-batch", "retry-failed-recipe-batch", "export-recipe-batch"].includes(action)) {
+    if ([
+      "save-creation-recipe",
+      "update-creation-recipe",
+      "duplicate-creation-recipe",
+      "delete-creation-recipe",
+      "export-creation-recipe",
+      "import-creation-recipe",
+      "extract-creation-recipe",
+      "start-recipe-batch",
+      "resume-recipe-batch",
+      "retry-failed-recipe-batch",
+      "export-recipe-batch"
+    ].includes(action)) {
       if (!recipeBatchService) {
         shell?.setStatus("创作配方服务尚未准备好。");
         return { status: "unavailable" };
@@ -1068,18 +1079,58 @@ export function installWorkbench(windowObject = globalThis) {
       try {
         let out;
         if (action === "save-creation-recipe") {
+          const gen = payload?.generation && typeof payload.generation === "object"
+            ? payload.generation
+            : { promptTemplate: payload?.promptTemplate || "{{产品名}} {{卖点}} {{背景}}" };
+          const ref = payload?.refinement && typeof payload.refinement === "object"
+            ? payload.refinement
+            : { enabled: Boolean(payload?.enableRefinement) };
           out = await recipeBatchService.saveRecipe({
             name: payload?.name || "新创作配方",
-            generation: { promptTemplate: payload?.promptTemplate || "为{{商品名}}生成精修主图" },
-            refinement: { enabled: Boolean(payload?.enableRefinement) }
+            category: payload?.category || "通用",
+            description: payload?.description || "",
+            generation: gen,
+            refinement: ref,
+            composition: payload?.composition
           });
           shell?.setStatus(`已保存创作配方：${out.name}`);
+        } else if (action === "update-creation-recipe") {
+          out = await recipeBatchService.updateRecipe(payload?.recipeId, payload?.patch || {});
+          shell?.setStatus(`已更新创作配方：${out.name} (v${out.revision})`);
+        } else if (action === "duplicate-creation-recipe") {
+          out = await recipeBatchService.duplicateRecipe(payload?.recipeId, { name: payload?.name });
+          shell?.setStatus(`已复制配方为：${out.name}`);
+        } else if (action === "delete-creation-recipe") {
+          out = await recipeBatchService.deleteRecipe(payload?.recipeId);
+          shell?.setStatus("已删除创作配方。");
+        } else if (action === "export-creation-recipe") {
+          const json = await recipeBatchService.exportRecipe(payload?.recipeId);
+          const fileName = `${payload?.recipeId || "recipe"}.huajing-recipe.json`;
+          if (typeof Blob === "function" && typeof URL?.createObjectURL === "function" && documentObject?.createElement) {
+            const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+            const link = documentObject.createElement("a");
+            link.href = url;
+            link.download = fileName;
+            documentObject.body?.appendChild?.(link);
+            link.click();
+            link.remove?.();
+            setTimeout(() => URL.revokeObjectURL?.(url), 1000);
+          }
+          out = { json, fileName };
+          shell?.setStatus(`已导出配方 JSON：${fileName}`);
+        } else if (action === "import-creation-recipe") {
+          out = await recipeBatchService.importRecipe(payload?.rawText || "");
+          shell?.setStatus(`已导入配方：${out.name}`);
         } else if (action === "extract-creation-recipe") {
           const project = currentProject?.id ? await canvasReader.queryProject(currentProject.id).catch(() => currentProject) : currentProject;
-          out = await recipeBatchService.extractAndSaveRecipe({ name: payload?.name, project });
+          out = await recipeBatchService.extractAndSaveRecipe({ name: payload?.name, category: payload?.category, project });
           shell?.setStatus(`已从当前画布提取配方：${out.name}`);
         } else if (action === "start-recipe-batch") {
-          const created = await recipeBatchService.createBatch({ recipeId: payload?.recipeId, items: payload?.items || [] });
+          const created = await recipeBatchService.createBatch({
+            recipeId: payload?.recipeId,
+            items: payload?.items || [],
+            variableValues: payload?.variableValues
+          });
           out = await recipeBatchService.startOrResumeBatch(created.batchRun.batchRunId);
           shell?.setStatus("批量套娃任务执行完成。");
         } else if (action === "resume-recipe-batch") {

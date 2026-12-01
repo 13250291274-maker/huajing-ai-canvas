@@ -31,6 +31,7 @@ export function planRecipeBatch({
   batchRunId,
   recipe,
   items,
+  variableValues = {},
   softLimit = DEFAULT_RECIPE_BATCH_LIMIT,
   hardLimit = HARD_RECIPE_BATCH_LIMIT,
   now = () => Date.now()
@@ -60,7 +61,9 @@ export function planRecipeBatch({
     const resolvedPrompt = renderRecipePrompt(snapshot.generation.promptTemplate, {
       productName: productDir,
       index: idx + 1,
-      sourceName
+      sourceName,
+      ...(variableValues && typeof variableValues === "object" ? variableValues : {}),
+      ...(item?.variables && typeof item.variables === "object" ? item.variables : {})
     });
 
     return {

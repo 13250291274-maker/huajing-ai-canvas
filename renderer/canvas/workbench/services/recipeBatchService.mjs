@@ -1,7 +1,10 @@
 import {
+  createBuiltinSampleRecipes,
+  duplicateCreationRecipe,
   exportCreationRecipeJson,
   extractRecipeFromProject,
   importCreationRecipeJson,
+  renderRecipePrompt,
   validateCreationRecipe
 } from "../domain/creationRecipe.mjs";
 import { canResumeRecipeItemStage, planRecipeBatch } from "../domain/recipeBatchPlanner.mjs";
@@ -51,8 +54,51 @@ export function createRecipeBatchService({
     return recipeStore.deleteCreationRecipe(recipeId);
   }
 
+  function getBuiltinSampleRecipes() {
+    return createBuiltinSampleRecipes();
+  }
+
+  async function findRecipeOrSample(recipeId) {
+    const stored = await recipeStore.getCreationRecipe(recipeId);
+    if (stored) return stored;
+    return createBuiltinSampleRecipes().find((sample) => sample.recipeId === recipeId) || null;
+  }
+
+  async function updateRecipe(recipeId, patch = {}) {
+    const existing = await recipeStore.getCreationRecipe(recipeId);
+    if (!existing) throw new RangeError("找不到指定创作配方。");
+    const ts = now();
+    const merged = validateCreationRecipe({
+      ...existing,
+      ...patch,
+      recipeId: existing.recipeId,
+      isBuiltInSample: false,
+      generation: { ...(existing.generation || {}), ...(patch?.generation || {}) },
+      refinement: { ...(existing.refinement || {}), ...(patch?.refinement || {}) },
+      composition: { ...(existing.composition || {}), ...(patch?.composition || {}) },
+      exportPolicy: { ...(existing.exportPolicy || {}), ...(patch?.exportPolicy || {}) },
+      revision: (Number(existing.revision) || 1) + 1,
+      createdAt: existing.createdAt ?? ts,
+      updatedAt: ts
+    });
+    return recipeStore.saveCreationRecipe(merged);
+  }
+
+  async function duplicateRecipe(recipeId, { name } = {}) {
+    const source = await findRecipeOrSample(recipeId);
+    if (!source) throw new RangeError("找不到指定创作配方。");
+    const copy = duplicateCreationRecipe(source, { newId, now, name });
+    return recipeStore.saveCreationRecipe(copy);
+  }
+
+  async function resolveRecipePrompt(recipeOrId, vars = {}) {
+    const recipe = typeof recipeOrId === "string" ? await findRecipeOrSample(recipeOrId) : recipeOrId;
+    if (!recipe) throw new RangeError("找不到指定创作配方。");
+    return renderRecipePrompt(recipe.generation?.promptTemplate || "", vars);
+  }
+
   async function exportRecipe(recipeId) {
-    const recipe = await recipeStore.getCreationRecipe(recipeId);
+    const recipe = await findRecipeOrSample(recipeId);
     if (!recipe) throw new RangeError("找不到指定创作配方。");
     return exportCreationRecipeJson(recipe);
   }
@@ -62,14 +108,15 @@ export function createRecipeBatchService({
     return recipeStore.saveCreationRecipe(recipe);
   }
 
-  async function createBatch({ recipeId, items, batchRunId } = {}) {
-    const recipe = await recipeStore.getCreationRecipe(recipeId);
+  async function createBatch({ recipeId, items, batchRunId, variableValues } = {}) {
+    const recipe = await findRecipeOrSample(recipeId);
     if (!recipe) throw new RangeError("找不到指定创作配方。");
     const runId = batchRunId || newId("rbatch");
     const planned = planRecipeBatch({
       batchRunId: runId,
       recipe,
       items,
+      variableValues,
       now
     });
     return recipeStore.createRecipeBatchRun(planned.batchRun, planned.items);
@@ -261,8 +308,12 @@ export function createRecipeBatchService({
 
   return Object.freeze({
     saveRecipe,
+    updateRecipe,
+    duplicateRecipe,
     extractAndSaveRecipe,
     listRecipes,
+    getBuiltinSampleRecipes,
+    resolveRecipePrompt,
     deleteRecipe,
     exportRecipe,
     importRecipe,
