@@ -62,6 +62,24 @@ function mediaBlob(value) {
   return null;
 }
 
+function itemBatchTags(item) {
+  const tags = Array.isArray(item?.tags) ? item.tags : [];
+  const batchIds = Array.isArray(item?.batchIds) ? item.batchIds : [];
+  const combined = [
+    ...tags.map((tag) => String(tag || "").trim()).filter((tag) => tag.startsWith("批次:")),
+    ...batchIds.map((id) => String(id || "").trim()).filter(Boolean).map((id) => (id.startsWith("批次:") ? id : `批次:${id}`))
+  ];
+  return [...new Set(combined)];
+}
+
+function availableBatchTags(data) {
+  const fromItems = galleryItems(data).flatMap(itemBatchTags);
+  const fromBatches = (Array.isArray(data?.recipeBatches) ? data.recipeBatches : [])
+    .map((batch) => (typeof batch?.batchRunId === "string" && batch.batchRunId.trim() ? `批次:${batch.batchRunId.trim()}` : ""))
+    .filter(Boolean);
+  return [...new Set([...fromItems, ...fromBatches])];
+}
+
 function mediaUrl(value) {
   if (typeof value === "string" && value) return value;
   if (typeof value?.url === "string" && value.url) return value.url;
@@ -76,6 +94,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   let root = null;
   let data = {};
   let filter = "all";
+  let batchFilter = "all";
   let layout = "masonry";
   let thumbSize = "md";
   let viewerBackdrop = "dark";
@@ -101,9 +120,12 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   }
 
   function visibleItems() {
-    const items = galleryItems(data);
-    if (filter === "results") return items.filter(({ origin }) => origin === "project-result");
-    if (filter === "favorites") return items.filter(({ origin }) => origin === "favorite");
+    let items = galleryItems(data);
+    if (filter === "results") items = items.filter(({ origin }) => origin === "project-result");
+    else if (filter === "favorites") items = items.filter(({ origin }) => origin === "favorite");
+    if (batchFilter !== "all") {
+      items = items.filter((item) => itemBatchTags(item).includes(batchFilter));
+    }
     return items;
   }
 
@@ -302,7 +324,8 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     const rawDate = String(item.date || favoriteSource?.savedAt || "");
     const shortDate = rawDate ? rawDate.slice(0, 10) : "";
     const originTag = item.origin === "favorite" ? "已收藏" : "项目成果";
-    const meta = [originTag, shortDate].filter(Boolean).join(" · ");
+    const batchTags = itemBatchTags(item);
+    const meta = [originTag, ...batchTags, shortDate].filter(Boolean).join(" · ");
     if (meta) card.append(createElement(document, "p", "hj-gallery__meta", meta));
     const dimensions = itemDimensions(item);
     if (dimensions) {
@@ -719,6 +742,25 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       });
       filters.append(button);
     }
+    const batchSelect = createElement(document, "select", "wb-input hj-gallery__batch-filter");
+    batchSelect.setAttribute("data-gallery-batch-filter", "");
+    batchSelect.setAttribute("aria-label", "按批次筛选");
+    const batchTags = availableBatchTags(data);
+    if (batchFilter !== "all" && !batchTags.includes(batchFilter)) batchFilter = "all";
+    const allBatchOption = createElement(document, "option", "", "全部批次");
+    allBatchOption.value = "all";
+    batchSelect.append(allBatchOption);
+    for (const tag of batchTags) {
+      const opt = createElement(document, "option", "", tag);
+      opt.value = tag;
+      batchSelect.append(opt);
+    }
+    batchSelect.value = batchFilter;
+    batchSelect.addEventListener("change", () => {
+      batchFilter = batchSelect.value || "all";
+      renderCurrent();
+    });
+    filters.append(batchSelect);
     header.append(filters);
 
     const layoutControls = createElement(document, "div", "hj-gallery__layout-controls");

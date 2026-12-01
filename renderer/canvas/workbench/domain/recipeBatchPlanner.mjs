@@ -13,8 +13,13 @@ export const RECIPE_ITEM_STAGES = Object.freeze([
   "completed",
   "failed",
   "paused",
-  "submission-unknown"
+  "submission-unknown",
+  "cancelled"
 ]);
+
+export function batchTagForRun(batchRunId) {
+  return `批次:${String(batchRunId || "").trim()}`;
+}
 
 export function safeProductSlug(rawName, fallback = "商品") {
   let clean = String(rawName ?? "")
@@ -66,13 +71,19 @@ export function planRecipeBatch({
       ...(item?.variables && typeof item.variables === "object" ? item.variables : {})
     });
 
+    const idempotencyKey = typeof item?.idempotencyKey === "string" && item.idempotencyKey.trim()
+      ? item.idempotencyKey.trim()
+      : `recipe-item:${batchRunId}:${itemId}`;
+
     return {
       key: JSON.stringify([batchRunId, itemId]),
       batchRunId,
       itemId,
+      idempotencyKey,
       order: idx + 1,
       sourceName,
       productDir,
+      thumbnailUrl: typeof item?.thumbnailUrl === "string" ? item.thumbnailUrl : null,
       sourceAssetId: typeof item?.sourceAssetId === "string" ? item.sourceAssetId : null,
       sourceBlobId: typeof item?.sourceBlobId === "string" ? item.sourceBlobId : null,
       sourceSha256: typeof item?.sourceSha256 === "string" ? item.sourceSha256 : null,
@@ -85,6 +96,8 @@ export function planRecipeBatch({
       outputAssetIds: [],
       error: null,
       errorCategory: null,
+      cancelledWhileInFlight: false,
+      excludeFromResults: false,
       archived: false,
       updatedAt: ts
     };
@@ -109,5 +122,5 @@ export function planRecipeBatch({
 }
 
 export function canResumeRecipeItemStage(stage) {
-  return !["completed", "submission-unknown"].includes(stage);
+  return !["completed", "submission-unknown", "cancelled"].includes(stage);
 }

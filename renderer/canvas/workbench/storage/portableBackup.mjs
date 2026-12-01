@@ -503,7 +503,7 @@ function markPortableRestoreRecords(storeName, records) {
   if (storeName === "recipeBatchItems") {
     return records.map((record) => ({
       ...record,
-      stage: ["completed", "failed", "submission-unknown"].includes(record.stage) ? record.stage : "paused",
+      stage: ["completed", "failed", "submission-unknown", "cancelled"].includes(record.stage) ? record.stage : "paused",
       restorePaused: true,
       restoreOrigin: RESTORE_ORIGIN
     }));

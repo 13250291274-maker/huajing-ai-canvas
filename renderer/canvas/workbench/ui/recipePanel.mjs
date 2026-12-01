@@ -5,8 +5,23 @@ import {
   extractPromptVariables,
   renderRecipePrompt
 } from "../domain/creationRecipe.mjs";
+import { summarizeRecipeBatch } from "../services/recipeBatchService.mjs";
 
 const ENHANCED_STORAGE_KEY = "jsb.workbench.recipe-enhanced.v1";
+
+const STAGE_LABELS = Object.freeze({
+  pending: "排队中",
+  "image-imported": "已导入",
+  generating: "生成中",
+  refining: "精修中",
+  composing: "合成中",
+  archiving: "归档中",
+  completed: "已完成",
+  failed: "失败",
+  paused: "已暂停",
+  "submission-unknown": "待确认（上游可能已提交，不自动重提）",
+  cancelled: "已取消"
+});
 
 function createEl(document, tag, className = "", text = undefined) {
   const el = document.createElement(tag);
@@ -65,6 +80,8 @@ export function createRecipePanel({
     compositionFeather: "0",
     compositionOpacity: "1",
     variableValues: {},
+    pendingCancelKey: null,
+    selectedCanvasGroupId: "",
     batchItems: []
   };
 
@@ -543,20 +560,78 @@ export function createRecipePanel({
       listCard.append(previewBox);
     }
 
+    function ingestFiles(fileList) {
+      const files = Array.from(fileList || []).filter((file) => file && typeof file.name === "string");
+      if (!files.length) return;
+      draft.batchItems = files.map((file, idx) => {
+        let thumbnailUrl = null;
+        try {
+          if (typeof globalThis.URL?.createObjectURL === "function" && typeof Blob !== "undefined" && file instanceof Blob) {
+            thumbnailUrl = globalThis.URL.createObjectURL(file);
+          }
+        } catch {}
+        return {
+          itemId: `prod-${idx + 1}`,
+          sourceName: file.name,
+          productName: file.name,
+          thumbnailUrl,
+          file
+        };
+      });
+      render(container, data);
+    }
+
+    const dropZone = createEl(document, "div", "wb-studio-card");
+    dropZone.setAttribute("data-recipe-dropzone", "");
+    dropZone.append(createEl(document, "p", "wb-content__copy", "拖拽多张商品原图到此处，或通过下方文件选择器加入批量队列："));
+    dropZone.addEventListener("dragover", (event) => {
+      event?.preventDefault?.();
+    });
+    dropZone.addEventListener("drop", (event) => {
+      event?.preventDefault?.();
+      ingestFiles(event?.dataTransfer?.files);
+    });
+
     const fileInput = createEl(document, "input", "wb-input");
     fileInput.type = "file";
     fileInput.multiple = true;
     fileInput.accept = "image/*";
     fileInput.setAttribute("data-recipe-batch-files", "");
-    fileInput.addEventListener("change", () => {
-      draft.batchItems = Array.from(fileInput.files || []).map((file, idx) => ({
-        itemId: `prod-${idx + 1}`,
-        sourceName: file.name,
-        productName: file.name,
-        file
-      }));
-      render(container, data);
-    });
+    fileInput.addEventListener("change", () => ingestFiles(fileInput.files));
+    dropZone.append(fileInput);
+
+    const canvasGroups = Array.isArray(data.canvasGroups) ? data.canvasGroups : [];
+    if (canvasGroups.length) {
+      if (!canvasGroups.some((g) => g.id === draft.selectedCanvasGroupId)) {
+        draft.selectedCanvasGroupId = canvasGroups[0].id;
+      }
+      const groupSelect = createEl(document, "select", "wb-input");
+      groupSelect.setAttribute("data-recipe-canvas-group", "");
+      for (const group of canvasGroups) {
+        const opt = createEl(document, "option", "", `${group.name || group.id} (${(group.items || []).length} 张)`);
+        opt.value = group.id;
+        groupSelect.append(opt);
+      }
+      groupSelect.value = draft.selectedCanvasGroupId;
+      groupSelect.addEventListener("change", () => { draft.selectedCanvasGroupId = groupSelect.value; });
+      const importGroupBtn = createEl(document, "button", "wb-button wb-button--quiet", "从画布分组导入原图");
+      importGroupBtn.type = "button";
+      importGroupBtn.setAttribute("data-action", "import-canvas-group-to-batch");
+      importGroupBtn.addEventListener("click", () => {
+        const chosen = canvasGroups.find((g) => g.id === draft.selectedCanvasGroupId);
+        if (chosen && Array.isArray(chosen.items) && chosen.items.length) {
+          draft.batchItems = chosen.items.map((item, idx) => ({
+            itemId: item.itemId || `group-${idx + 1}`,
+            sourceName: item.sourceName || item.title || `画布原图-${idx + 1}`,
+            productName: item.productName || item.title || `画布原图-${idx + 1}`,
+            sourceAssetId: item.sourceAssetId || item.assetId || null,
+            thumbnailUrl: item.thumbnailUrl || null
+          }));
+          render(container, data);
+        }
+      });
+      dropZone.append(groupSelect, importGroupBtn);
+    }
 
     const startBatchBtn = createEl(document, "button", "wb-button", `套用配方批量生成 (${draft.batchItems.length} 张商品图)`);
     startBatchBtn.type = "button";
@@ -568,35 +643,53 @@ export function createRecipePanel({
       variableValues: { ...draft.variableValues }
     }));
 
-    listCard.append(fileInput, startBatchBtn);
+    dropZone.append(startBatchBtn);
+    listCard.append(dropZone);
     section.append(listCard);
 
     if (batches.length) {
       const batchCard = createEl(document, "section", "wb-studio-card");
-      batchCard.append(createEl(document, "h4", "wb-studio-card__title", `批量套娃任务 (${batches.length})`));
+      batchCard.append(createEl(document, "h4", "wb-studio-card__title", `批量队列 (${batches.length})`));
       for (const batch of batches) {
         const row = createEl(document, "article", "wb-studio-item");
+        row.setAttribute("data-recipe-batch", batch.batchRunId);
         const items = Array.isArray(batch.items) ? batch.items : [];
-        const completed = items.filter((i) => i.stage === "completed").length;
-        const failed = items.filter((i) => i.stage === "failed").length;
-        row.append(createEl(document, "strong", "", `${batch.recipeSnapshot?.name || "配方"} · ${batch.status} (${completed}/${items.length})`));
+        const summary = summarizeRecipeBatch(items);
+
+        row.append(createEl(document, "strong", "", `${batch.recipeSnapshot?.name || "配方"} · ${batch.status}`));
+        const summaryEl = createEl(
+          document,
+          "p",
+          "wb-content__copy",
+          `总数 ${summary.total} · 已完成 ${summary.completed} · 失败 ${summary.failed} · 进行中 ${summary.running} · 待确认 ${summary.submissionUnknown} · 已取消 ${summary.cancelled}`
+        );
+        summaryEl.setAttribute("data-recipe-batch-summary", batch.batchRunId);
+        row.append(summaryEl);
 
         const actRow = createEl(document, "div", "wb-studio-actions");
-        const resumeBtn = createEl(document, "button", "wb-button wb-button--quiet", "断点续跑");
-        resumeBtn.type = "button";
-        resumeBtn.setAttribute("data-action", "resume-recipe-batch");
-        resumeBtn.addEventListener("click", () => void onAction("resume-recipe-batch", { batchRunId: batch.batchRunId }));
-        actRow.append(resumeBtn);
+        if (batch.status === "running") {
+          const pauseBtn = createEl(document, "button", "wb-button wb-button--quiet", "暂停批次");
+          pauseBtn.type = "button";
+          pauseBtn.setAttribute("data-action", "pause-recipe-batch");
+          pauseBtn.addEventListener("click", () => void onAction("pause-recipe-batch", { batchRunId: batch.batchRunId }));
+          actRow.append(pauseBtn);
+        } else if (summary.pending + summary.paused + summary.running > 0) {
+          const resumeBtn = createEl(document, "button", "wb-button wb-button--quiet", "继续 / 断点续跑");
+          resumeBtn.type = "button";
+          resumeBtn.setAttribute("data-action", "resume-recipe-batch");
+          resumeBtn.addEventListener("click", () => void onAction("resume-recipe-batch", { batchRunId: batch.batchRunId }));
+          actRow.append(resumeBtn);
+        }
 
-        if (failed > 0) {
-          const retryBtn = createEl(document, "button", "wb-button wb-button--quiet", `仅重试失败商品 (${failed})`);
+        if (summary.failed > 0) {
+          const retryBtn = createEl(document, "button", "wb-button wb-button--quiet", `重试全部失败项 (${summary.failed})`);
           retryBtn.type = "button";
           retryBtn.setAttribute("data-action", "retry-failed-recipe-batch");
           retryBtn.addEventListener("click", () => void onAction("retry-failed-recipe-batch", { batchRunId: batch.batchRunId }));
           actRow.append(retryBtn);
         }
 
-        if (completed > 0) {
+        if (summary.completed > 0) {
           const exportBtn = createEl(document, "button", "wb-button", "按商品目录归档交付");
           exportBtn.type = "button";
           exportBtn.setAttribute("data-action", "export-recipe-batch");
@@ -604,6 +697,127 @@ export function createRecipePanel({
           actRow.append(exportBtn);
         }
         row.append(actRow);
+
+        const itemList = createEl(document, "div", "wb-studio-list");
+        for (const item of items) {
+          const itemRow = createEl(document, "div", "wb-studio-item");
+          itemRow.setAttribute("data-recipe-batch-item", item.itemId);
+          const cancelConfirmKey = `${batch.batchRunId}::${item.itemId}`;
+
+          if (item.thumbnailUrl) {
+            const thumb = createEl(document, "img", "wb-thumb");
+            thumb.src = item.thumbnailUrl;
+            thumb.alt = item.sourceName || item.itemId;
+            thumb.setAttribute("data-item-thumb", item.itemId);
+            itemRow.append(thumb);
+          } else {
+            const thumbPh = createEl(document, "span", "wb-content__copy", "[缩略图]");
+            thumbPh.setAttribute("data-item-thumb", item.itemId);
+            itemRow.append(thumbPh);
+          }
+
+          const stageLabel = STAGE_LABELS[item.stage] || item.stage;
+          const badge = createEl(document, "span", "wb-content__copy", `[${stageLabel}]`);
+          badge.setAttribute("data-item-stage", item.stage);
+          itemRow.append(
+            createEl(document, "strong", "", `#${item.order || ""} ${item.sourceName || item.productDir || item.itemId} `),
+            badge
+          );
+          if (item.error) {
+            itemRow.append(createEl(document, "p", "wb-content__copy", item.error));
+          }
+
+          const itemActions = createEl(document, "div", "wb-studio-actions");
+          if (item.stage === "failed") {
+            const retryOneBtn = createEl(document, "button", "wb-button wb-button--quiet", "重试此项");
+            retryOneBtn.type = "button";
+            retryOneBtn.setAttribute("data-action", "retry-recipe-batch-item");
+            retryOneBtn.setAttribute("data-item-id", item.itemId);
+            retryOneBtn.addEventListener("click", () => void onAction("retry-recipe-batch-item", {
+              batchRunId: batch.batchRunId,
+              itemId: item.itemId
+            }));
+            itemActions.append(retryOneBtn);
+          }
+
+          if (item.stage === "submission-unknown") {
+            const confirmRetryBtn = createEl(document, "button", "wb-button wb-button--quiet", "确认未提交，重试");
+            confirmRetryBtn.type = "button";
+            confirmRetryBtn.setAttribute("data-action", "confirm-unsubmitted-retry-recipe-item");
+            confirmRetryBtn.setAttribute("data-item-id", item.itemId);
+            confirmRetryBtn.addEventListener("click", () => void onAction("confirm-unsubmitted-retry-recipe-item", {
+              batchRunId: batch.batchRunId,
+              itemId: item.itemId
+            }));
+
+            const markFailBtn = createEl(document, "button", "wb-button wb-button--quiet", "标记失败");
+            markFailBtn.type = "button";
+            markFailBtn.setAttribute("data-action", "mark-failed-recipe-item");
+            markFailBtn.setAttribute("data-item-id", item.itemId);
+            markFailBtn.addEventListener("click", () => void onAction("mark-failed-recipe-item", {
+              batchRunId: batch.batchRunId,
+              itemId: item.itemId
+            }));
+            itemActions.append(confirmRetryBtn, markFailBtn);
+          }
+
+          if (!["completed", "cancelled"].includes(item.stage)) {
+            const inFlight = ["generating", "submission-unknown"].includes(item.stage);
+            const cancelBtn = createEl(document, "button", "wb-button wb-button--quiet", "取消此项");
+            cancelBtn.type = "button";
+            cancelBtn.setAttribute("data-action", "cancel-recipe-batch-item");
+            cancelBtn.setAttribute("data-item-id", item.itemId);
+            cancelBtn.addEventListener("click", () => {
+              if (inFlight) {
+                draft.pendingCancelKey = cancelConfirmKey;
+                render(container, data);
+                return;
+              }
+              void onAction("cancel-recipe-batch-item", {
+                batchRunId: batch.batchRunId,
+                itemId: item.itemId,
+                confirmedMayHaveCharged: false
+              });
+            });
+            itemActions.append(cancelBtn);
+          }
+
+          itemRow.append(itemActions);
+
+          if (draft.pendingCancelKey === cancelConfirmKey) {
+            const confirmBox = createEl(document, "div", "wb-studio-card");
+            confirmBox.setAttribute("data-cancel-confirm-box", item.itemId);
+            confirmBox.append(createEl(
+              document,
+              "p",
+              "wb-content__copy",
+              "上游可能已提交、可能已产生扣费。取消只表示不再续跑、不再纳入结果，不会删除已有记录。"
+            ));
+            const confirmBtn = createEl(document, "button", "wb-button", "确认取消");
+            confirmBtn.type = "button";
+            confirmBtn.setAttribute("data-action", "confirm-cancel-recipe-batch-item");
+            confirmBtn.setAttribute("data-item-id", item.itemId);
+            confirmBtn.addEventListener("click", () => {
+              draft.pendingCancelKey = null;
+              void onAction("cancel-recipe-batch-item", {
+                batchRunId: batch.batchRunId,
+                itemId: item.itemId,
+                confirmedMayHaveCharged: true
+              });
+            });
+            const keepBtn = createEl(document, "button", "wb-button wb-button--quiet", "暂不取消");
+            keepBtn.type = "button";
+            keepBtn.addEventListener("click", () => {
+              draft.pendingCancelKey = null;
+              render(container, data);
+            });
+            confirmBox.append(confirmBtn, keepBtn);
+            itemRow.append(confirmBox);
+          }
+
+          itemList.append(itemRow);
+        }
+        row.append(itemList);
         batchCard.append(row);
       }
       section.append(batchCard);

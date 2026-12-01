@@ -130,3 +130,92 @@ test("recipePanel renders categories, 4 builtin blank samples, variable preview 
   assert.equal(descendants(container).some((el) => el.getAttribute("data-recipe-filter") !== null), false);
   assert.match(container.textContent, /配方库 \(2\)/);
 });
+
+test("recipePanel queue shows summary counts, thumbnails, submission-unknown controls, and in-flight cancel warning", async () => {
+  const { createRecipePanel } = await import(pathToFileURL(recipePanelPath));
+  const { validateCreationRecipe } = await import(pathToFileURL(recipeDomainPath));
+  const actions = [];
+  const panel = createRecipePanel({
+    document: fakeDocument,
+    storage: createMemoryStorage(),
+    onAction: (action, payload) => actions.push({ action, payload })
+  });
+
+  const recipe = validateCreationRecipe({
+    recipeId: "r-q",
+    name: "队列配方",
+    generation: { promptTemplate: "{{产品名}}" }
+  });
+
+  const batch = {
+    batchRunId: "rb-ui-1",
+    status: "running",
+    recipeSnapshot: recipe,
+    items: [
+      { itemId: "i1", order: 1, sourceName: "1.png", stage: "completed", thumbnailUrl: "blob:thumb-1" },
+      { itemId: "i2", order: 2, sourceName: "2.png", stage: "failed", error: "超时", thumbnailUrl: null },
+      { itemId: "i3", order: 3, sourceName: "3.png", stage: "generating", thumbnailUrl: null },
+      { itemId: "i4", order: 4, sourceName: "4.png", stage: "submission-unknown", error: "待确认", thumbnailUrl: null },
+      { itemId: "i5", order: 5, sourceName: "5.png", stage: "cancelled", thumbnailUrl: null }
+    ]
+  };
+
+  const container = new FakeElement("div");
+  panel.render(container, {
+    creationRecipes: [recipe],
+    recipeBatches: [batch],
+    canvasGroups: [{ id: "g1", name: "主图组", items: [{ itemId: "g-1", sourceName: "cup.png", sourceAssetId: "a-1" }] }]
+  });
+
+  // Summary counts
+  const summaryEl = descendants(container).find((el) => el.getAttribute("data-recipe-batch-summary") === "rb-ui-1");
+  assert.match(summaryEl.textContent, /总数 5.*已完成 1.*失败 1.*进行中 1.*待确认 1.*已取消 1/);
+
+  // Thumbnail rendered for i1 and placeholder for i2
+  const thumb1 = descendants(container).find((el) => el.getAttribute("data-item-thumb") === "i1");
+  assert.equal(thumb1.tagName, "img");
+  assert.equal(thumb1.src, "blob:thumb-1");
+
+  // submission-unknown item i4 exposes manual confirm/mark-failed controls
+  const confirmRetryBtn = descendants(container).find(
+    (el) => el.getAttribute("data-action") === "confirm-unsubmitted-retry-recipe-item" && el.getAttribute("data-item-id") === "i4"
+  );
+  const markFailBtn = descendants(container).find(
+    (el) => el.getAttribute("data-action") === "mark-failed-recipe-item" && el.getAttribute("data-item-id") === "i4"
+  );
+  assert.ok(confirmRetryBtn && markFailBtn);
+  confirmRetryBtn.trigger("click");
+  markFailBtn.trigger("click");
+  assert.equal(actions[0].action, "confirm-unsubmitted-retry-recipe-item");
+  assert.equal(actions[1].action, "mark-failed-recipe-item");
+
+  // Single-item failed retry on i2
+  const retryOneBtn = descendants(container).find(
+    (el) => el.getAttribute("data-action") === "retry-recipe-batch-item" && el.getAttribute("data-item-id") === "i2"
+  );
+  retryOneBtn.trigger("click");
+  assert.deepEqual(actions[2], { action: "retry-recipe-batch-item", payload: { batchRunId: "rb-ui-1", itemId: "i2" } });
+
+  // Pause button while running
+  const pauseBtn = descendants(container).find((el) => el.getAttribute("data-action") === "pause-recipe-batch");
+  pauseBtn.trigger("click");
+  assert.deepEqual(actions[3], { action: "pause-recipe-batch", payload: { batchRunId: "rb-ui-1" } });
+
+  // In-flight cancel on i3 opens inline warning before sending confirmedMayHaveCharged=true
+  const cancelGeneratingBtn = descendants(container).find(
+    (el) => el.getAttribute("data-action") === "cancel-recipe-batch-item" && el.getAttribute("data-item-id") === "i3"
+  );
+  cancelGeneratingBtn.trigger("click");
+  const confirmBox = descendants(container).find((el) => el.getAttribute("data-cancel-confirm-box") === "i3");
+  assert.ok(confirmBox);
+  assert.match(confirmBox.textContent, /上游可能已提交.*扣费/);
+
+  const confirmCancelBtn = descendants(container).find(
+    (el) => el.getAttribute("data-action") === "confirm-cancel-recipe-batch-item" && el.getAttribute("data-item-id") === "i3"
+  );
+  confirmCancelBtn.trigger("click");
+  assert.deepEqual(actions[4], {
+    action: "cancel-recipe-batch-item",
+    payload: { batchRunId: "rb-ui-1", itemId: "i3", confirmedMayHaveCharged: true }
+  });
+});
