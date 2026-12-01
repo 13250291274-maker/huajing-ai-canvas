@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./icon-32.png" />
+    <title>画境 AI 画布</title>
+    <script src="./coreWriteGate.js"></script>
+    <!-- 共享策略工具层：必须排在所有 Policy 之前，供后续脚本取用。 -->
+    <script src="./policyUtils.js"></script>
+    <script src="./resultAssetRecoveryPolicy.js"></script>
+    <script src="./canvasRefreshPolicy.js"></script>
+    <script src="./canvasWorkbenchBridgePolicy.js"></script>
+    <script type="module" src="./desktop-bootstrap.js"></script>
+
+    <!-- [WORK] 性能降级样式 + 特效分级控制器：必须最先就位，
+         否则首帧会先跑一遍完整动效再被关掉。 -->
+    <link rel="stylesheet" href="./performance.css">
+    <script src="./effectsController.js"></script>
+
+    <!-- [BU] 首屏阻塞样式只保留基础主题与结构层；装饰层（v1-upgrade / visual-v3 / studio-v18）
+         改由 lazyLoader 在空闲时注入，不再拖慢首次绘制。 -->
+    <link rel="stylesheet" crossorigin href="./assets/index-BnKmHxkv.css">
+    <link rel="stylesheet" href="./ui-redesign.css">
+    <link rel="stylesheet" href="./image-control-panel.css">
+    <link rel="stylesheet" href="./theme-v2.css">
+    <link rel="stylesheet" href="./photoshopTransfer.css">
+    <link rel="stylesheet" href="./nodeArrangeCanvas.css">
+    <style>
+      .project-rename-overlay { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 24px; background: var(--bg-scrim, rgba(0, 0, 0, .62)); }
+      .project-rename-dialog { display: grid; gap: 16px; width: min(380px, 100%); padding: 20px; color: var(--text-1, #f3f3f4); background: var(--bg-1, #141416); border: 1px solid var(--line-2, #333); border-radius: var(--r-3, 12px); box-shadow: var(--sh-3, 0 20px 60px rgba(0, 0, 0, .45)); }
+      .project-rename-dialog h2 { margin: 0; font-size: 16px; font-weight: 650; }
+      .project-rename-field { display: grid; gap: 7px; color: var(--text-2, #b8b8bb); font-size: 12px; }
+      .project-rename-field input { min-width: 0; height: 36px; padding: 0 10px; color: var(--text-1, #f3f3f4); background: var(--bg-0, #0a0a0b); border: 1px solid var(--line-2, #333); border-radius: var(--r-2, 8px); outline: none; }
+      .project-rename-field input:focus { border-color: var(--accent, #e8e8ea); box-shadow: 0 0 0 3px var(--accent-ring, rgba(255, 255, 255, .18)); }
+      .project-rename-actions { display: flex; justify-content: flex-end; gap: 8px; }
+      .project-rename-actions button { min-width: 72px; height: 32px; padding: 0 12px; color: var(--text-1, #f3f3f4); background: var(--bg-2, #1c1c1f); border: 1px solid var(--line-2, #333); border-radius: var(--r-2, 8px); cursor: pointer; }
+      .project-rename-actions button[type="submit"] { color: var(--accent-text, #171719); background: var(--accent, #e8e8ea); border-color: var(--accent, #e8e8ea); font-weight: 650; }
+      .project-rename-actions button:disabled { opacity: .45; cursor: not-allowed; }
+    </style>
+    <script src="./canvasClonePolicy.js"></script>
+    <script src="./canvasTransferPolicy.js"></script>
+    <script src="./photoshopTransferPolicy.js"></script>
+    <script src="./canvasClipboardPolicy.js"></script>
+    <script src="./assetLifecyclePolicy.js"></script>
+    <script src="./compareNodePolicy.js"></script>
+    <script src="./featuresPolicy.js"></script>
+    <script src="./runGatePolicy.js"></script>
+    <script src="./taskRunBridgePolicy.js"></script>
+    <script src="./nodeArrangePolicy.js"></script>
+      <link rel="stylesheet" href="./workbench/workbench.css" />
+      <link rel="stylesheet" href="./workspace-redesign.css" />
+</head>
+  <body>
+    <div id="root">
+      <div class="entry-fallback" role="status">
+        <strong>正在打开本地画布…</strong>
+        <span>首次启动正在初始化桌面版画布与后台服务。</span>
+      </div>
+    </div>
+
+    <!-- [BU+LUNA] 统一 DOM 扫描调度器：必须排在所有业务钩子之前。
+         LUNA 的契约测试要求它早于主 bundle 求值，这里显式前置，
+         不依赖 type="module" 的 defer 语义。 -->
+    <script src="./domScheduler.js"></script>
+
+    <!-- [LUNA] 媒体管线：由 domScheduler 驱动，不自建常驻观察器。 -->
+    <script src="./mediaPipeline.js"></script>
+
+    <!-- [BU] 核心包：画布能力 + 基础交互 -->
+    <script src="./promptEnhancerPolicy.js"></script>
+    <script src="./platformPatch.js"></script>
+    <script src="./imageControlPromptTags.js"></script>
+    <script src="./promptLibraryGoalSearch.js"></script>
+    <script src="./promptLibraryPractical.js"></script>
+    <script src="./promptVariableModal.js"></script>
+    <script src="./failureClassifierPolicy.js"></script>
+    <script src="./taskMetricsPolicy.js"></script>
+    <script src="./failureDiagFormat.js"></script>
+    <script src="./canvasHooks.js"></script>
+    <script src="./cancelTask.js"></script>
+    <script src="./canvasClipboard.js"></script>
+    <!-- v1.8.6.2 图像对比节点拖拽修复：依赖 head 中已加载的 compareNodePolicy.js。 -->
+    <script src="./compareNodeDragFix.js"></script>
+    <script src="./uiLayout.js"></script>
+    <script src="./imageControlPolicy.js"></script>
+    <script src="./imageControlPanel.js"></script>
+    <script src="./toast.js"></script>
+    <script src="./nodeArrangeCanvas.js"></script>
+    <script src="./photoshopTransfer.js"></script>
+    <script src="./watchFolderIngest.js"></script>
+    <script src="./etaPolicy.js"></script>
+    <script src="./batchCreatePolicy.js"></script>
+    <script src="./sequentialBatchPolicy.js"></script>
+    <script src="./zipExportPolicy.js"></script>
+    <script src="./slicePolicy.js"></script>
+    <script src="./sliceBatchPolicy.js"></script>
+    <script src="./taskHud.js"></script>
+    <script src="./canvasBooster.js"></script>
+    <script src="./statusFocus.js"></script>
+    <script src="./batchTools.js"></script>
+    <script src="./resultTools.js"></script>
+    <script src="./batchDraftPolicy.js"></script>
+    <script src="./minimapStatus.js"></script>
+    <script src="./entryCompat.js"></script>
+    <script src="./v1UpgradePolicy.js"></script>
+    <script src="./wow.js"></script>
+    <script src="./productivityCockpitPolicy.js"></script>
+
+    <!--
+      [BU] 按需包（已从首屏移除，由 lazyLoader 空闲预取 / 首次交互立即加载）：
+        batchCreate.js           批量生产面板
+        zipExport.js             导出 ZIP
+        promptEnhancerCanvas.js  画布提示词增强
+        commandDeck.js           命令面板与集群状态（50 KB）
+        productivityCockpit.js   效率驾驶舱（含 productivity-cockpit.css）
+        cinema.js                影院特效
+        sliceTool.js             网格切片工具（含 sliceTool.css）
+
+      [融合] 另有 optional 组（statusFocus / batchTools / resultTools /
+        minimapStatus / v1UpgradePolicy / wow / entryCompat），WORK 与 LUNA
+        都做了下放，但 BU 判定其首屏必需。默认保持直载；
+        在 <html> 上加 data-jsb-defer-optional="1" 可开启下放（需自行回归验证）。
+    -->
+    <script src="./lazyLoader.js"></script>
+      <script type="module" src="./workbench/coreWriteGateEntry.mjs"></script>
+</body>
+</html>

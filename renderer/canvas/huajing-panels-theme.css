@@ -1,0 +1,581 @@
+/* Panel-only visual layer; preserve existing DOM, actions and local preview assets. */
+:where(
+  .jsb-dock-panel, .material-library, .jsb-slice-panel, .jsb-slice-result-picker,
+  .jsb-cockpit, .jsb-fleet-panel, .jsb-stats-dialog, .jsb-cmdk, .jsb-gallery,
+  .jsb-batchcreate-panel, .jsb-pl-mask, .jsb-aspect-variant-dialog,
+  #jsb-prompt-enhancer-modal
+) {
+  --sh-glow: 0 6px 18px rgba(0, 0, 0, .24);
+  --shadow-island: 0 18px 48px rgba(0, 0, 0, .42), 0 2px 8px rgba(0, 0, 0, .24);
+  --panel-surface: var(--bg-1, #141416);
+  --panel-raised: var(--bg-2, #1c1c1f);
+  --panel-control: var(--bg-3, #28282b);
+  --panel-border: var(--line-2, rgba(255, 255, 255, .1));
+  --panel-muted: var(--text-2, #b8b8bb);
+  --panel-dim: var(--text-3, #858589);
+}
+
+.jsb-dock-panel, .material-library, .jsb-slice-panel,
+.jsb-slice-result-picker__dialog, .jsb-cockpit, .jsb-fleet-panel,
+.jsb-stats-dialog__card, .jsb-cmdk__card, .jsb-gallery__panel,
+.jsb-batchcreate-card, .jsb-pl-modal, .jsb-aspect-variant-dialog,
+#jsb-prompt-enhancer-modal .jsb-pe-card {
+  color: var(--text-1, #f3f3f4) !important;
+  background: var(--panel-surface, #141416) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--shadow-island) !important;
+}
+
+.jsb-cockpit, .jsb-fleet-panel, .jsb-stats-dialog__card, .jsb-cmdk__card,
+.jsb-gallery__panel, .jsb-batchcreate-card, .jsb-pl-modal,
+.jsb-aspect-variant-dialog, #jsb-prompt-enhancer-modal .jsb-pe-card {
+  backdrop-filter: blur(16px) saturate(1.05) !important;
+}
+
+.jsb-cockpit__backdrop, .jsb-pl-mask, .jsb-slice-result-picker,
+.jsb-stats-dialog, .jsb-cmdk, .jsb-gallery, .jsb-batchcreate-panel,
+#jsb-prompt-enhancer-modal {
+  background: rgba(5, 7, 10, .76) !important;
+  backdrop-filter: blur(8px) saturate(.92) !important;
+}
+
+.jsb-dock-panel > header, .material-library > header,
+#jsb-prompt-lib-panel > header {
+  flex: 0 0 auto;
+  background: var(--panel-surface) !important;
+  border-bottom: 1px solid var(--panel-border) !important;
+}
+
+.jsb-dock-panel:not(.image-control-panel):not(.jsb-prompt-lib) {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.jsb-dock-panel:not(.image-control-panel):not(.jsb-prompt-lib) > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.jsb-dock-panel > header strong, .material-library > header strong,
+.jsb-gallery__title, .jsb-stats-dialog__title, .jsb-cockpit__header h2,
+.jsb-fleet-panel__title, .jsb-batchcreate-title, .jsb-pl-modal__title,
+.jsb-pe-title {
+  color: var(--text-1, #edf0f5) !important;
+}
+
+.jsb-dock-panel > header span, .material-library > header span,
+.jsb-gallery__footer, .jsb-stats-dialog__note, .jsb-batchcreate-subtitle,
+.jsb-pl-summary__hint, .jsb-pe-subtitle {
+  color: var(--panel-muted) !important;
+}
+
+.jsb-dock-panel > header > button, .material-library > header > button,
+.image-control-panel__close, .jsb-slice-panel__close, .jsb-cockpit__close,
+.jsb-fleet-close, .jsb-stats-close, .jsb-gallery__close, .jsb-pl-close,
+.jsb-pl-detail__close, .jsb-batchcreate-close, .jsb-pe-close {
+  display: inline-grid !important;
+  min-width: 32px;
+  min-height: 32px;
+  place-items: center;
+  padding: 0 8px !important;
+  color: var(--panel-muted) !important;
+  background: var(--panel-control) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 8px !important;
+  line-height: 1 !important;
+}
+
+.jsb-dock-panel > header > button:hover, .material-library > header > button:hover,
+.image-control-panel__close:hover, .jsb-slice-panel__close:hover,
+.jsb-cockpit__close:hover, .jsb-fleet-close:hover, .jsb-stats-close:hover,
+.jsb-gallery__close:hover, .jsb-pl-close:hover, .jsb-pl-detail__close:hover,
+.jsb-batchcreate-close:hover, .jsb-pe-close:hover {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-raised) !important;
+  border-color: var(--line-3, rgba(255, 255, 255, .18)) !important;
+}
+
+.jsb-dock-panel :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.material-library :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.jsb-slice-panel :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.jsb-pl-modal :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.jsb-batchcreate-card :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.jsb-cmdk__input, #jsb-prompt-enhancer-modal :is(select, textarea) {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-control) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+
+.jsb-dock-panel :is(input, select, textarea):focus-visible,
+.material-library :is(input, select, textarea):focus-visible,
+.jsb-slice-panel :is(input, select, textarea):focus-visible,
+.jsb-pl-modal :is(input, select, textarea):focus-visible,
+.jsb-batchcreate-card :is(input, select, textarea):focus-visible,
+.jsb-cmdk__input:focus-visible, #jsb-prompt-enhancer-modal :is(select, textarea):focus-visible {
+  outline: 2px solid var(--accent) !important;
+  outline-offset: 2px;
+}
+
+.jsb-dock-panel ::placeholder, .material-library ::placeholder,
+.jsb-slice-panel ::placeholder, .jsb-pl-modal ::placeholder,
+.jsb-batchcreate-card ::placeholder, #jsb-prompt-enhancer-modal ::placeholder {
+  color: var(--panel-dim) !important;
+  opacity: 1;
+}
+
+/* Image controls, local style/preset previews and camera options. */
+.image-control-panel__tab, .image-control-panel__category-nav .image-control-panel__tab {
+  color: var(--panel-muted) !important;
+  border-color: transparent !important;
+}
+
+.image-control-panel__tab:hover, .image-control-panel__tab.is-active,
+.image-control-panel__camera-option:hover,
+.image-control-panel__camera-option[aria-pressed="true"],
+.image-control-panel__saved-select:hover,
+.image-control-panel__saved-select[aria-pressed="true"] {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--accent-soft) !important;
+  border-color: var(--line-gold) !important;
+  box-shadow: none !important;
+}
+
+.image-control-panel__card, .image-control-panel__scene-preview,
+.image-control-panel__editor, .image-control-panel__saved-list,
+.image-control-panel__camera-controls, .image-control-panel__camera-option,
+.image-control-panel__camera-chip, .image-control-panel__camera-footer {
+  background: var(--panel-raised) !important;
+  border-color: var(--panel-border) !important;
+  box-shadow: none !important;
+}
+
+.image-control-panel__card:hover {
+  border-color: var(--line-3, rgba(255, 255, 255, .18)) !important;
+  transform: translateY(-1px);
+}
+
+.image-control-panel__scene-image, .image-control-panel__thumbnail,
+.image-control-panel__large-preview, .image-control-panel__camera-option-thumb {
+  background-color: #0b0d10;
+  border-radius: 7px;
+}
+
+.image-control-panel__card-overlay {
+  background: linear-gradient(180deg, transparent, rgba(5, 7, 10, .9)) !important;
+}
+
+.image-control-panel__camera-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  border-top: 1px solid var(--panel-border) !important;
+}
+
+.image-control-panel__status:empty { display: none; }
+
+@media (min-width: 901px) {
+  .image-control-panel.is-style-gallery.jsb-dock-panel--wide .image-control-panel__scroll { max-height: 410px; }
+  .image-control-panel.is-preset-gallery.jsb-dock-panel--wide .image-control-panel__scroll { max-height: 320px; }
+}
+
+.image-control-panel__camera-option-marker { color: var(--accent-text) !important; }
+
+/* Slice and manual composition: scrollable body with pinned actions. */
+.jsb-slice-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: min(760px, calc(100dvh - 96px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.jsb-slice-panel__header {
+  position: sticky;
+  top: -18px;
+  z-index: 2;
+  margin: -18px -18px 0;
+  padding: 14px 18px 10px;
+  background: var(--panel-surface);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.jsb-slice-panel__title { color: var(--text-1, #edf0f5); font-weight: 650; }
+.jsb-slice-panel__hint, .jsb-slice-panel__status,
+.jsb-slice-panel__field, .jsb-slice-panel__check { color: var(--panel-muted) !important; }
+
+.jsb-slice-panel__status, .jsb-slice-panel__check--ai,
+.jsb-slice-panel__manual-assignments {
+  background: var(--panel-raised) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 9px;
+}
+
+.jsb-slice-panel__ai-hint { color: var(--panel-muted) !important; }
+
+.jsb-slice-panel__actions {
+  position: sticky;
+  bottom: -18px;
+  z-index: 2;
+  flex: 0 0 auto;
+  margin: 4px -18px -18px;
+  padding: 10px 18px 14px;
+  background: var(--panel-surface);
+  border-top: 1px solid var(--panel-border);
+}
+
+.jsb-slice-panel__run, .jsb-slice-result-picker__confirm,
+.jsb-aspect-variant-confirm, .jsb-pl-btn--primary, .jsb-pl-card__op--primary,
+.image-control-panel__primary, .jsb-batchcreate-start,
+.jsb-batchcreate-sequential-start, #jsb-prompt-enhancer-modal .jsb-pe-accept {
+  color: var(--accent-text, #12161b) !important;
+  background: var(--accent-grad, #aab8c8) !important;
+  border: 1px solid transparent !important;
+  box-shadow: none !important;
+}
+
+.jsb-slice-panel__run:hover:not(:disabled),
+.jsb-slice-result-picker__confirm:hover:not(:disabled),
+.jsb-aspect-variant-confirm:hover:not(:disabled),
+.jsb-pl-btn--primary:hover:not(:disabled),
+.jsb-pl-card__op--primary:hover:not(:disabled),
+.image-control-panel__primary:hover:not(:disabled),
+.jsb-batchcreate-start:hover:not(:disabled),
+.jsb-batchcreate-sequential-start:hover:not(:disabled),
+#jsb-prompt-enhancer-modal .jsb-pe-accept:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: none !important;
+}
+
+.jsb-slice-panel__cancel, .jsb-slice-result-picker__cancel,
+.jsb-aspect-variant-cancel {
+  color: var(--panel-muted) !important;
+  background: var(--panel-control) !important;
+  border: 1px solid var(--panel-border) !important;
+}
+
+.jsb-slice-result-picker__dialog {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(900px, calc(100dvh - 32px));
+  overflow: hidden;
+}
+
+.jsb-slice-result-picker__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.jsb-slice-result-picker__tile, .jsb-slice-result-picker__candidate {
+  color: var(--text-1, #edf0f5);
+  background: var(--panel-raised);
+  border-color: var(--panel-border) !important;
+}
+
+.jsb-slice-result-picker__candidate:has(input:checked) {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 1px var(--accent-ring) !important;
+}
+
+.jsb-slice-result-picker__actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  padding-top: 10px;
+  background: var(--panel-surface);
+  border-top: 1px solid var(--panel-border);
+}
+
+/* Prompt library, search/filter states, cards and modal editor. */
+#jsb-prompt-lib-panel { min-height: 0; overflow: hidden; }
+.jsb-pl-search { flex: 0 0 auto; }
+.jsb-pl-main { min-height: 0; }
+.jsb-pl-sidebar { border-right: 1px solid var(--panel-border) !important; }
+
+.jsb-pl-nav__quick, .jsb-pl-nav__group-btn, .jsb-pl-nav__group-toggle,
+.jsb-pl-nav__cat, .jsb-pl-chip, .jsb-pl-tag {
+  color: var(--panel-muted) !important;
+  background: var(--panel-control) !important;
+  border-color: var(--panel-border) !important;
+}
+
+.jsb-pl-nav__quick:hover, .jsb-pl-nav__group-btn:hover,
+.jsb-pl-nav__group-toggle:hover, .jsb-pl-nav__cat:hover, .jsb-pl-chip:hover,
+.jsb-pl-tag:hover, .jsb-pl-nav__quick.is-active,
+.jsb-pl-nav__group-btn.is-active, .jsb-pl-nav__cat.is-active,
+.jsb-pl-nav__cat.is-on, .jsb-pl-chip.is-on, .jsb-pl-tag.is-on,
+.jsb-pl-chip[aria-pressed="true"], .jsb-pl-tag[aria-pressed="true"] {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--accent-soft) !important;
+  border-color: var(--line-gold) !important;
+}
+
+.jsb-pl-filterbar, .jsb-pl-summary { border-color: var(--panel-border) !important; }
+.jsb-pl-card, .jsb-pl-detail__panel, .jsb-pl-detail__code, .jsb-pl-detail__example {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-raised) !important;
+  border-color: var(--panel-border) !important;
+  box-shadow: none !important;
+}
+
+.jsb-pl-card:hover, .jsb-pl-card.is-selected, .jsb-pl-card[aria-selected="true"] {
+  border-color: var(--line-3, rgba(255, 255, 255, .18)) !important;
+  box-shadow: none !important;
+}
+
+.jsb-pl-card__desc, .jsb-pl-detail__meta, .jsb-pl-detail__desc,
+.jsb-pl-detail__text, .jsb-pl-detail__guide { color: var(--panel-muted) !important; }
+
+.jsb-pl-detail__ops, .jsb-pl-modal__ops {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  padding-top: 10px;
+  background: var(--panel-surface);
+  border-top: 1px solid var(--panel-border) !important;
+}
+
+.jsb-pl-modal__ops { margin: 0 -20px -20px; padding: 12px 20px 20px; }
+.jsb-pl-modal { max-height: min(84dvh, 760px); overflow: auto; overscroll-behavior: contain; }
+
+.jsb-pl-btn, .jsb-pl-card__op, .jsb-pl-summary__add, .jsb-pl-summary__clear,
+.jsb-gallery__button, .jsb-gallery__nav, .jsb-gallery__footer button,
+.jsb-cockpit__actions button, .jsb-fleet-action, .jsb-dock-panel__btn,
+.material-library__tools button, .material-use-button,
+#jsb-prompt-enhancer-modal .jsb-pe-actions button {
+  color: var(--panel-muted) !important;
+  background: var(--panel-control) !important;
+  border: 1px solid var(--panel-border) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+
+.jsb-pl-btn:hover, .jsb-pl-card__op:hover, .jsb-pl-summary__add:hover,
+.jsb-pl-summary__clear:hover, .jsb-gallery__button:hover, .jsb-gallery__nav:hover,
+.jsb-gallery__footer button:hover, .jsb-cockpit__actions button:hover:not(:disabled),
+.jsb-dock-panel__btn:hover, .material-library__tools button:hover,
+.material-use-button:hover, #jsb-prompt-enhancer-modal .jsb-pe-actions button:hover {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-raised) !important;
+  border-color: var(--line-3, rgba(255, 255, 255, .18)) !important;
+  box-shadow: none !important;
+}
+
+/* Queue, statistics, result gallery and batch creation. */
+.jsb-cockpit__metrics, .jsb-fleet-summary, .jsb-stats-grid { gap: 8px !important; }
+
+.jsb-cockpit__metric, .jsb-fleet-summary__item, .jsb-stats-metric,
+.jsb-week-chart, .jsb-fleet-item, .jsb-cockpit__queue {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-raised) !important;
+  border-color: var(--panel-border) !important;
+  box-shadow: none !important;
+}
+
+.jsb-cockpit__eyebrow, .jsb-cockpit__section-label,
+.jsb-fleet-panel__eyebrow, .jsb-stats-dialog__eyebrow { color: var(--panel-muted) !important; }
+
+.jsb-cockpit__metric span, .jsb-fleet-summary__label,
+.jsb-stats-metric__label, .jsb-fleet-item__meta { color: var(--panel-dim) !important; }
+
+.jsb-cockpit__metric strong, .jsb-fleet-summary__value,
+.jsb-stats-metric__value { color: var(--text-1, #edf0f5) !important; }
+
+.jsb-week-bar, .jsb-week-bar.is-today {
+  background: var(--accent-grad) !important;
+  box-shadow: none !important;
+}
+
+.jsb-stats-dialog { align-items: center; justify-content: center; padding: 16px; }
+.jsb-stats-dialog__card { width: min(560px, 100%); max-height: min(86dvh, 760px); overflow: auto; }
+
+.jsb-gallery { display: grid; place-items: center; padding: 16px; }
+.jsb-gallery__panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  width: min(1120px, 100%);
+  max-height: min(88dvh, 900px);
+  overflow: hidden;
+}
+
+.jsb-gallery__header { flex: 0 0 auto; align-items: center; border-color: var(--panel-border) !important; }
+.jsb-gallery__grid { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.jsb-gallery__stage { flex: 1 1 auto; min-height: 0; overflow: hidden; background: var(--bg-0, #0a0a0b); }
+.jsb-gallery__stage img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.jsb-gallery__footer { flex: 0 0 auto; border-top: 1px solid var(--panel-border); }
+.jsb-gallery__item {
+  overflow: hidden;
+  border-radius: 14px !important;
+  background: color-mix(in srgb, var(--panel-raised) 92%, #000);
+  border-color: color-mix(in srgb, var(--panel-border) 80%, transparent) !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .14) !important;
+  transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+.jsb-gallery__item:hover {
+  border-color: var(--line-3) !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .28) !important;
+  transform: translateY(-2px);
+}
+.jsb-gallery__caption { color: var(--panel-muted) !important; font-size: 12px; padding: 8px 10px; }
+
+.jsb-batchcreate-card { display: flex; flex-direction: column; max-height: min(900px, calc(100dvh - 32px)); overflow: auto; }
+.jsb-batchcreate-header {
+  position: sticky;
+  top: -24px;
+  z-index: 3;
+  flex: 0 0 auto;
+  margin: -24px -24px 12px;
+  padding: 16px 24px 12px;
+  background: var(--panel-surface);
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.jsb-batchcreate-sequential, .jsb-batchcreate-sequential-grid,
+.jsb-batchcreate-preview, .jsb-batchcreate-paste-zone,
+.jsb-batchcreate-paste-preview, .jsb-batchcreate-option {
+  background: var(--panel-raised) !important;
+  border-color: var(--panel-border) !important;
+  box-shadow: none !important;
+}
+
+.jsb-batchcreate-option.is-active, .jsb-batchcreate-option[aria-pressed="true"] {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--accent-soft) !important;
+  border-color: var(--line-gold) !important;
+}
+
+.jsb-batchcreate-footer {
+  position: sticky;
+  bottom: -24px;
+  z-index: 3;
+  flex: 0 0 auto;
+  margin: 12px -24px -24px;
+  padding: 12px 24px 18px;
+  background: var(--panel-surface);
+  border-top: 1px solid var(--panel-border);
+}
+
+.jsb-batchcreate-progress { color: var(--panel-muted) !important; background: var(--panel-control) !important; }
+
+/* Settings/backup dock panels and prompt enhancer. */
+.jsb-dock-panel__section { color: var(--text-1, #edf0f5); border-color: var(--panel-border) !important; }
+.jsb-dock-panel__filters { align-items: center; gap: 8px; }
+.jsb-dock-panel__chip, .jsb-dock-panel__hint { color: var(--panel-muted) !important; }
+.jsb-dock-panel__chip--cat, .jsb-dock-panel__chip.is-active {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--accent-soft) !important;
+  border-color: var(--line-gold) !important;
+}
+.jsb-dock-panel__textarea, .jsb-dock-panel__log, .jsb-cmdk__list {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-raised) !important;
+  border-color: var(--panel-border) !important;
+  box-shadow: none !important;
+}
+.jsb-aspect-variant-options label {
+  color: var(--panel-muted);
+  background: var(--panel-raised);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+}
+.jsb-cmdk { align-items: center; justify-content: center; padding: 16px; }
+.jsb-cmdk__card { display: flex; flex-direction: column; max-height: min(82dvh, 720px); overflow: hidden; }
+.jsb-cmdk__list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.jsb-cmdk__footer { flex: 0 0 auto; color: var(--panel-dim) !important; border-top: 1px solid var(--panel-border); }
+
+#jsb-prompt-enhancer-modal .jsb-pe-options-wrap,
+#jsb-prompt-enhancer-modal .jsb-pe-section,
+#jsb-prompt-enhancer-modal .jsb-pe-box,
+#jsb-prompt-enhancer-modal .jsb-pe-error {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-raised) !important;
+  border-color: var(--panel-border) !important;
+  box-shadow: none !important;
+}
+#jsb-prompt-enhancer-modal .jsb-pe-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+#jsb-prompt-enhancer-modal .jsb-pe-actions {
+  position: sticky;
+  bottom: -20px;
+  z-index: 2;
+  flex: 0 0 auto;
+  margin: 12px -20px -20px;
+  padding: 12px 20px 20px;
+  background: var(--panel-surface);
+  border-top: 1px solid var(--panel-border);
+}
+#jsb-prompt-enhancer-modal .jsb-pe-options-head,
+#jsb-prompt-enhancer-modal .jsb-pe-title,
+#jsb-prompt-enhancer-modal .jsb-pe-mark { color: var(--text-1, #edf0f5) !important; }
+#jsb-prompt-enhancer-modal .jsb-pe-subtitle,
+#jsb-prompt-enhancer-modal .jsb-pe-hint,
+#jsb-prompt-enhancer-modal .jsb-pe-label { color: var(--panel-muted) !important; }
+
+@media (max-width: 900px) {
+  .image-control-panel.jsb-dock-panel--wide { max-height: min(68dvh, 600px); }
+  .jsb-slice-panel {
+    top: auto; right: 8px; bottom: 8px; left: calc(var(--rail-w, 56px) + 8px);
+    width: auto; max-width: none; max-height: min(66dvh, 600px);
+  }
+  .jsb-gallery__panel { max-height: min(92dvh, 900px); }
+  .jsb-batchcreate-card { max-height: calc(100dvh - 20px); }
+}
+
+@media (max-width: 560px) {
+  .jsb-dock-panel:not(.image-control-panel), .material-library {
+    top: auto; right: 8px; bottom: 8px; left: 8px;
+    width: auto; max-width: none; max-height: min(70dvh, 620px);
+  }
+  .image-control-panel, .image-control-panel.jsb-dock-panel--wide {
+    top: auto; right: 8px; bottom: 8px; left: 8px;
+    width: auto; max-width: none; max-height: min(70dvh, 620px); transform: none;
+  }
+  .image-control-panel.jsb-dock-panel--wide .image-control-panel__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .jsb-slice-panel { right: 8px; bottom: 8px; left: 8px; max-height: min(68dvh, 620px); padding: 14px; }
+  .jsb-slice-panel__header { top: -14px; margin: -14px -14px 0; padding: 12px 14px 9px; }
+  .jsb-slice-panel__actions { bottom: -14px; flex-wrap: wrap; margin: 4px -14px -14px; padding: 10px 14px 12px; }
+  .jsb-slice-panel__actions > button, .jsb-slice-result-picker__actions > button { flex: 1 1 130px; }
+  .jsb-slice-result-picker { padding: 8px; }
+  .jsb-slice-result-picker__dialog { max-height: calc(100dvh - 16px); padding: 12px; }
+  .jsb-slice-result-picker__actions { flex-wrap: wrap; }
+  .jsb-gallery { padding: 8px; }
+  .jsb-gallery__panel { width: 100%; max-height: calc(100dvh - 16px); padding: 12px !important; }
+  .jsb-gallery__header { flex-wrap: wrap; }
+  .jsb-batchcreate-panel { padding: 8px; }
+  .jsb-batchcreate-card { width: 100% !important; max-height: calc(100dvh - 16px); padding: 16px !important; }
+  .jsb-batchcreate-header { top: -16px; margin: -16px -16px 10px; padding: 12px 16px 10px; }
+  .jsb-batchcreate-footer { bottom: -16px; margin: 10px -16px -16px; padding: 10px 16px 14px; }
+  .jsb-pl-modal { padding: 16px !important; }
+  .jsb-pl-modal__ops { margin: 0 -16px -16px; padding: 10px 16px 16px; }
+  .jsb-stats-dialog { padding: 8px; }
+  .jsb-stats-dialog__card { max-height: calc(100dvh - 16px); padding: 16px !important; }
+  #jsb-prompt-enhancer-modal { padding: 8px !important; }
+  #jsb-prompt-enhancer-modal .jsb-pe-card { max-height: calc(100dvh - 16px) !important; padding: 14px !important; }
+  #jsb-prompt-enhancer-modal .jsb-pe-actions {
+    bottom: -14px; margin: 12px -14px -14px; padding: 10px 14px 14px; flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jsb-dock-panel *, .material-library *, .jsb-slice-panel *,
+  .jsb-slice-result-picker *, .jsb-cockpit *, .jsb-fleet-panel *,
+  .jsb-stats-dialog *, .jsb-cmdk *, .jsb-gallery *,
+  .jsb-batchcreate-panel *, .jsb-pl-mask *, .jsb-aspect-variant-dialog *,
+  #jsb-prompt-enhancer-modal * {
+    animation-duration: .01ms !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+

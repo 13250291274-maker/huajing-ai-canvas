@@ -1,0 +1,45 @@
+/*
+ * 杰视帮性能降级样式表：配合 effectsController 的 <html data-effects> 生效。
+ *
+ * ── 来源标注 ──────────────────────────────────────────────────────
+ * [WORK] 原始规则：reduced / off 两档降级、prefers-reduced-motion 兜底、
+ *        img[loading="lazy"] 配 content-visibility。
+ * [融合] 1) 补充 [data-page-hidden] 后台标签页停动画（沿用 WORK 原设计，
+ *           与 effectsController 的 data-page-hidden 对齐）；
+ *        2) off 档增加 will-change 归零，避免合成层长期占用显存；
+ *        3) 保留 content-visibility 但限定 contain-intrinsic-size，
+ *           防止懒加载图片在布局稳定前引发滚动条跳动。
+ */
+
+:root[data-effects="reduced"] *,
+:root[data-effects="off"] * {
+  scroll-behavior: auto !important;
+}
+
+:root[data-effects="reduced"] * {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-effects="off"] *,
+:root[data-page-hidden] * {
+  animation: none !important;
+  transition-duration: 0.001ms !important;
+  backdrop-filter: none !important;
+  will-change: auto !important;
+}
+
+img[loading="lazy"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

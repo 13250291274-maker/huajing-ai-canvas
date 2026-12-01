@@ -1,0 +1,147 @@
+.jsb-cockpit-entry {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 12px;
+  color: var(--text-2, #c5c8d0);
+  background: linear-gradient(135deg, rgba(255, 255, 255, .08), rgba(255, 255, 255, .03));
+  border: 1px solid var(--line-2, rgba(255, 255, 255, .14));
+  border-radius: 10px;
+  cursor: pointer;
+  font: 700 12px/1 var(--font-sans, Inter, system-ui, sans-serif);
+  transition: color .18s ease, border-color .18s ease, transform .18s ease, box-shadow .18s ease;
+  z-index: 20;
+}
+
+.jsb-cockpit-entry:hover,
+.jsb-cockpit-entry[aria-expanded="true"] {
+  color: var(--accent-hover, #ffe28a);
+  border-color: var(--accent, #f5b400);
+  box-shadow: 0 0 18px rgba(245, 180, 0, .16);
+  transform: translateY(-1px);
+}
+
+.jsb-cockpit-entry[data-cockpit-floating="1"] {
+  position: fixed;
+  top: 18px;
+  right: 18px;
+}
+
+.jsb-cockpit-entry__icon { color: var(--accent, #f5b400); font-size: 16px; }
+.jsb-cockpit-entry b {
+  display: inline-grid;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  place-items: center;
+  color: #17130a;
+  background: var(--accent-grad, linear-gradient(135deg, #ffe58e, #f5b400));
+  border-radius: 999px;
+  font-size: 10px;
+}
+
+.jsb-cockpit__backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  background: rgba(0, 0, 0, .32);
+  border: 0;
+  cursor: default;
+  z-index: 9980;
+}
+
+.jsb-cockpit {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  width: min(390px, calc(100vw - 28px));
+  padding: 22px;
+  overflow-y: auto;
+  color: var(--text-1, #f3f4f7);
+  background: linear-gradient(160deg, rgba(24, 25, 29, .97), rgba(8, 9, 12, .98));
+  border: 1px solid rgba(255, 215, 94, .2);
+  border-radius: 20px;
+  box-shadow: -24px 22px 80px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .04) inset;
+  z-index: 9990;
+  scrollbar-width: thin;
+}
+
+.jsb-cockpit[hidden],
+.jsb-cockpit__backdrop[hidden] { display: none; }
+.jsb-cockpit.is-open { animation: jsb-cockpit-in .22s ease-out both; }
+
+.jsb-cockpit__header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.jsb-cockpit__eyebrow,
+.jsb-cockpit__section-label { color: var(--text-3, #8c919e); font-size: 10px; font-weight: 800; letter-spacing: .14em; }
+.jsb-cockpit__header h2 { margin: 5px 0 0; font-size: 23px; letter-spacing: -.03em; }
+.jsb-cockpit__close { padding: 0 4px; color: var(--text-3, #8c919e); background: transparent; border: 0; cursor: pointer; font-size: 28px; line-height: 1; }
+.jsb-cockpit__close:hover { color: var(--accent-hover, #ffe28a); }
+.jsb-cockpit__sync { margin-top: 6px; color: var(--text-3, #8c919e); font-size: 11px; }
+
+.jsb-cockpit__metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 22px; }
+.jsb-cockpit__metric { min-height: 74px; padding: 12px; background: rgba(255, 255, 255, .045); border: 1px solid rgba(255, 255, 255, .08); border-radius: 12px; }
+.jsb-cockpit__metric--wide { grid-column: span 2; background: linear-gradient(135deg, rgba(245, 180, 0, .16), rgba(255, 255, 255, .045)); border-color: rgba(245, 180, 0, .24); }
+.jsb-cockpit__metric--danger strong { color: #ff9da0; }
+.jsb-cockpit__metric span { display: block; color: var(--text-3, #8c919e); font-size: 11px; }
+.jsb-cockpit__metric strong { display: block; margin-top: 6px; color: var(--text-1, #f3f4f7); font-size: 25px; font-variant-numeric: tabular-nums; }
+
+.jsb-cockpit__queue { display: grid; grid-template-columns: 1fr auto; gap: 10px 12px; align-items: center; margin-top: 14px; padding: 14px; background: rgba(255, 255, 255, .035); border: 1px solid rgba(255, 255, 255, .08); border-radius: 14px; }
+.jsb-cockpit__queue strong { display: block; margin-top: 5px; color: var(--accent-hover, #ffe28a); font-size: 15px; }
+.jsb-cockpit__queue label { color: var(--text-2, #c5c8d0); font-size: 11px; }
+.jsb-cockpit__queue select { margin-left: 5px; padding: 5px 7px; color: inherit; background: rgba(255, 255, 255, .08); border: 1px solid var(--line-2, rgba(255, 255, 255, .14)); border-radius: 7px; }
+.jsb-cockpit__pause,
+.jsb-cockpit__cooldown { padding: 7px 9px; color: var(--text-2, #c5c8d0); background: transparent; border: 1px solid var(--line-2, rgba(255, 255, 255, .14)); border-radius: 7px; cursor: pointer; font-size: 11px; }
+.jsb-cockpit__cooldown { grid-column: 1 / -1; justify-self: stretch; }
+.jsb-cockpit__cooldown:disabled { cursor: not-allowed; opacity: .45; }
+
+.jsb-cockpit__note { min-height: 20px; margin: 14px 2px 0; color: var(--text-2, #c5c8d0); font-size: 12px; line-height: 1.55; }
+.jsb-cockpit__note.is-warning { color: #f0c86f; }
+.jsb-cockpit__note.is-danger { color: #ff9da0; }
+.jsb-cockpit__note.is-success { color: #72dca9; }
+.jsb-cockpit__actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-top: 8px; }
+.jsb-cockpit__actions button { min-height: 38px; padding: 0 10px; color: var(--text-2, #c5c8d0); background: rgba(255, 255, 255, .055); border: 1px solid var(--line-2, rgba(255, 255, 255, .14)); border-radius: 9px; cursor: pointer; font-size: 12px; font-weight: 700; }
+.jsb-cockpit__actions button:first-child { color: #17130a; background: var(--accent-grad, linear-gradient(135deg, #ffe58e, #f5b400)); border-color: transparent; }
+.jsb-cockpit__actions button:hover:not(:disabled) { border-color: var(--accent, #f5b400); transform: translateY(-1px); }
+.jsb-cockpit__actions button:disabled { cursor: not-allowed; opacity: .38; }
+
+.jsb-cockpit__filters { margin-top: auto; padding-top: 20px; }
+.jsb-cockpit__filters > div { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.jsb-cockpit__filters button { padding: 7px 10px; color: var(--text-3, #8c919e); background: transparent; border: 1px solid transparent; border-radius: 999px; cursor: pointer; font-size: 11px; }
+.jsb-cockpit__filters button:hover { color: var(--accent-hover, #ffe28a); background: rgba(245, 180, 0, .08); border-color: rgba(245, 180, 0, .22); }
+
+.jsb-cockpit button:focus-visible,
+.jsb-cockpit-entry:focus-visible { outline: 2px solid var(--accent-hover, #ffe28a); outline-offset: 2px; }
+
+@keyframes jsb-cockpit-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: translateX(0); } }
+
+@media (max-width: 520px) {
+  .jsb-cockpit { top: 8px; right: 8px; bottom: 8px; width: calc(100vw - 16px); padding: 17px; }
+  .jsb-cockpit-entry { padding: 0 9px; }
+  .jsb-cockpit-entry > span:not(.jsb-cockpit-entry__icon) { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jsb-cockpit,
+  .jsb-cockpit-entry,
+  .jsb-cockpit__actions button { animation: none !important; transition: none !important; transform: none !important; }
+}
+
+:root[data-jsb-theme="light"] .jsb-cockpit {
+  color: #24252a;
+  background: linear-gradient(160deg, rgba(255, 255, 255, .98), rgba(246, 246, 243, .98));
+  border-color: rgba(164, 116, 0, .24);
+  box-shadow: -24px 22px 80px rgba(35, 35, 30, .18), 0 0 0 1px rgba(0, 0, 0, .04) inset;
+}
+:root[data-jsb-theme="light"] .jsb-cockpit__metric,
+:root[data-jsb-theme="light"] .jsb-cockpit__queue,
+:root[data-jsb-theme="light"] .jsb-cockpit__actions button { background: rgba(35, 35, 30, .04); border-color: rgba(35, 35, 30, .1); }
+:root[data-jsb-theme="neon"] .jsb-cockpit { border-color: rgba(67, 232, 255, .35); box-shadow: -24px 22px 80px rgba(0, 0, 0, .6), 0 0 34px rgba(67, 232, 255, .12); }
+:root[data-jsb-theme="neon"] .jsb-cockpit-entry__icon,
+:root[data-jsb-theme="neon"] .jsb-cockpit__queue strong { color: #43e8ff; }

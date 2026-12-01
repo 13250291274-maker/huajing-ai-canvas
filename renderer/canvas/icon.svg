@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">画境 AI 画布</title>
+  <rect x="3" y="3" width="122" height="122" rx="30" fill="#0D2027"/>
+  <path d="M47 31H35V47 M81 31H93V47 M35 81V93H47 M93 81V93H81"
+        fill="none" stroke="#D6EEE8" stroke-width="7" stroke-linecap="square" stroke-linejoin="miter"/>
+  <g stroke="#0D2027" stroke-width="1.5" stroke-linejoin="round">
+    <path d="M52 43C57 38 69 38 76 43L70 56C67 53 62 52 58 55Z" fill="#59D5B9"/>
+    <path d="M52 43C57 38 69 38 76 43L70 56C67 53 62 52 58 55Z" transform="rotate(60 64 64)" fill="#43C5AD"/>
+    <path d="M52 43C57 38 69 38 76 43L70 56C67 53 62 52 58 55Z" transform="rotate(120 64 64)" fill="#36AE9B"/>
+    <path d="M52 43C57 38 69 38 76 43L70 56C67 53 62 52 58 55Z" transform="rotate(180 64 64)" fill="#3CB7A1"/>
+    <path d="M52 43C57 38 69 38 76 43L70 56C67 53 62 52 58 55Z" transform="rotate(240 64 64)" fill="#4ACCB2"/>
+    <path d="M52 43C57 38 69 38 76 43L70 56C67 53 62 52 58 55Z" transform="rotate(300 64 64)" fill="#6BDDC3"/>
+  </g>
+  <path d="M64 52 75 58v12L64 76 53 70V58Z" fill="#0D2027" stroke="#A8E9DA" stroke-width="2" stroke-linejoin="round"/>
+  <path d="m64 57 7 7-7 7-7-7Z" fill="#F2B15A"/>
+</svg>

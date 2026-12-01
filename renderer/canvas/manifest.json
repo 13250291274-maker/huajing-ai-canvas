@@ -1,0 +1,83 @@
+{
+  "manifest_version": 3,
+  "name": "画境 AI 画布",
+  "description": "无限画布管理 ChatOpens、Gemini 与 ChatGPT 网页生图任务；支持参考图、结果回传与重试；保留 ChatOpens 镜像切换、任务队列、画布和媒体生命周期。",
+  "version": "2.5.0",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "tabs",
+    "tabGroups",
+    "notifications",
+    "downloads",
+    "scripting",
+    "clipboardWrite",
+    "alarms",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "https://chatopens.com/*",
+    "https://*.chatopens.com/*",
+    "https://chatopens.ai/*",
+    "https://*.chatopens.ai/*",
+    "https://chatopens.net/*",
+    "https://*.chatopens.net/*",
+    "https://chatopens.vip/*",
+    "https://*.chatopens.vip/*",
+    "https://*.oaiusercontent.com/*",
+    "https://gemini.google.com/*",
+    "https://chatgpt.com/*",
+    "https://googleusercontent.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://oaidalleapiprodscus.blob.core.windows.net/*"
+  ],
+  "action": {
+    "default_title": "打开 画境 AI 画布",
+    "default_icon": {
+      "16": "icon-16.png",
+      "32": "icon-32.png",
+      "48": "icon-48.png",
+      "128": "icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatopens.com/*",
+        "https://*.chatopens.com/*",
+        "https://chatopens.ai/*",
+        "https://*.chatopens.ai/*",
+        "https://chatopens.net/*",
+        "https://*.chatopens.net/*",
+        "https://chatopens.vip/*",
+        "https://*.chatopens.vip/*",
+        "https://gemini.google.com/*",
+        "https://chatgpt.com/*"
+      ],
+      "js": [
+        "aiProviderPolicy.js",
+        "policyUtils.js",
+        "upgradeCenter.js",
+        "promptEnhancerPolicy.js",
+        "featuresPolicy.js",
+        "chatopensAdapterPolicy.js",
+        "uploadDedupePolicy.js",
+        "runGatePolicy.js",
+        "resultDeliveryPolicy.js",
+        "contentScript.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "minimum_chrome_version": "102"
+}

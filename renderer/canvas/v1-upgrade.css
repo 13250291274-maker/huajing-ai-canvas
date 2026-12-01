@@ -1,0 +1,543 @@
+:root {
+  --jsb-v1-black: #070809;
+  --jsb-v1-panel: rgba(18, 20, 23, .96);
+  --jsb-v1-line: rgba(245, 180, 0, .22);
+  --jsb-v1-gold: #f5b400;
+  --jsb-v1-gold-bright: #ffd75e;
+  --jsb-v1-text: #f4f0e6;
+  --jsb-v1-muted: #96918a;
+}
+
+.entry-fallback {
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: #efe7d0;
+  background: #080a0d;
+  text-align: center;
+}
+
+.entry-fallback strong {
+  color: #f0c76a;
+  font-size: 18px;
+}
+
+.entry-fallback span {
+  max-width: 560px;
+  color: #9d9a92;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.jsb-media-dimensions {
+  display: block;
+  margin: 5px 8px 8px;
+  color: var(--jsb-v1-gold-bright);
+  font: 600 10px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
+  letter-spacing: .02em;
+  opacity: .88;
+}
+
+.jsb-compare-node-action {
+  margin-left: 5px;
+  padding: 2px 6px;
+  border: 1px solid var(--jsb-v1-line);
+  border-radius: 999px;
+  color: var(--jsb-v1-gold-bright);
+  background: rgba(245, 180, 0, .08);
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.jsb-compare-node-action:hover,
+.jsb-v1-compare-button:hover {
+  border-color: var(--jsb-v1-gold);
+  color: #17130a;
+  background: linear-gradient(135deg, var(--jsb-v1-gold-bright), var(--jsb-v1-gold));
+}
+
+.compare-node {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 360px;
+  min-height: 280px;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--jsb-v1-text);
+  background: #232527;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 8px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .42);
+}
+
+.compare-node__header,
+.compare-node__ports,
+.compare-node__toolbar,
+.compare-node__footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+}
+
+.compare-node__header {
+  justify-content: space-between;
+  background: #303234;
+  border-bottom: 1px solid rgba(255, 255, 255, .1);
+  font-size: 12px;
+}
+
+.compare-node__header .icon-button { color: var(--jsb-v1-muted); background: transparent; border: 0; }
+.compare-node__ports { padding-block: 5px; color: var(--jsb-v1-muted); font-size: 10px; }
+.compare-node__port--a { color: #53a9ff; }
+.compare-node__port--b { margin-left: auto; color: #ffd75e; }
+.compare-node__handle--a { background: #53a9ff !important; border-color: #153f69 !important; }
+.compare-node__handle--b { background: #ffd75e !important; border-color: #655019 !important; }
+
+.compare-node__toolbar { padding-block: 5px; border-top: 1px solid rgba(255, 255, 255, .06); }
+.compare-node__toolbar button {
+  padding: 4px 8px;
+  color: var(--jsb-v1-text);
+  background: rgba(255, 255, 255, .055);
+  border: 1px solid rgba(255, 255, 255, .13);
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 10px;
+}
+.compare-node__toolbar button:hover { color: var(--jsb-v1-gold-bright); border-color: var(--jsb-v1-gold); }
+
+.compare-node__stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 160px;
+  overflow: hidden;
+  background: #101112;
+  isolation: isolate;
+}
+
+.compare-node__image,
+.compare-node__layer-a,
+.compare-node__missing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.compare-node__image { display: block; object-fit: contain; transform-origin: center;
+  /* v1.8.6.2：图片默认是原生可拖拽元素，会在按下后启动浏览器 DnD 并吞掉后续 pointermove，
+     导致 React Flow 的指针拖拽无法推进。这里关掉原生拖动，交给节点拖动处理。 */
+  -webkit-user-drag: none;
+  user-select: none;
+}
+.compare-node__layer-a { z-index: 2; overflow: hidden; }
+.compare-node__missing { display: grid; place-items: center; color: #b7b1a8; background: #17191b; font-size: 12px; }
+.compare-node__missing--a { background: #142130; }
+.compare-node__missing--b { background: #292513; }
+
+.compare-node__badge {
+  position: absolute;
+  top: 9px;
+  z-index: 5;
+  max-width: 42%;
+  overflow: hidden;
+  padding: 4px 7px;
+  border-radius: 4px;
+  color: #fff;
+  background: rgba(0, 0, 0, .68);
+  font: 600 10px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.compare-node__badge--a { left: 9px; border-left: 3px solid #53a9ff; }
+.compare-node__badge--b { right: 9px; border-right: 3px solid #ffd75e; text-align: right; }
+
+.compare-node__divider { position: absolute; inset: 0 auto 0 50%; z-index: 4; width: 2px; pointer-events: none; background: #f2f2f2; box-shadow: 0 0 8px rgba(0, 0, 0, .7); }
+.compare-node__divider span { position: absolute; top: 50%; left: 50%; width: 22px; height: 34px; border: 1px solid #111; border-radius: 5px; background: #e8e8e8; transform: translate(-50%, -50%); }
+/* v1.8.6.2 拖拽修复：分割线拉杆不得整块覆盖舞台。
+   原写法 inset:0 / width:100% 让这个带 .nodrag 的 input 盖住了整个舞台，
+   而 React Flow 的拖拽过滤器是 target.closest('.nodrag')，于是从图片区域按下
+   一律不启动节点拖动 —— 表现为「对比节点拖不动」。
+   现在整块让路（pointer-events:none），只在滑块本体附近恢复命中，
+   既保住「拖分割线连续改可见范围」，又让舞台恢复为节点拖动区。 */
+.compare-node__range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  /* 左右各外扩半个滑块宽度，抵消 Chromium 滑块行程内缩，保证滑块圆心与分割线对齐 */
+  left: -17px;
+  right: auto;
+  z-index: 6;
+  width: calc(100% + 34px);
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+  cursor: ew-resize;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.compare-node__range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 34px;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+
+.compare-node__range::-moz-range-thumb {
+  width: 34px;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+
+/* JS 增强层注入的确定性命中带：跟随分割线，作为拉杆的可操作面。
+   带 .nodrag，因此按住它不会拖动节点，而是调整分割线。 */
+.jsb-compare-divider-grab {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 7;
+  width: 28px;
+  transform: translateX(-50%);
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.compare-node__footer { justify-content: space-between; border-top: 1px solid rgba(255, 255, 255, .08); background: #292b2d; }
+.compare-node__footer div { display: grid; gap: 2px; min-width: 0; max-width: 48%; }
+.compare-node__footer div:last-child { text-align: right; }
+.compare-node__footer strong { overflow: hidden; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.compare-node__footer div:first-child strong { color: #7fc0ff; }
+.compare-node__footer div:last-child strong { color: #ffe27d; }
+.compare-node__footer span { color: var(--jsb-v1-muted); font: 9px/1.2 ui-monospace, SFMono-Regular, Consolas, monospace; }
+
+/* v1.2.0-wave1：旧主题覆盖层沿用同一焦点环 token。 */
+:root { --jsb-focus-ring: 0 0 0 2px var(--jsb-v1-gold), 0 0 0 4px rgba(7, 8, 9, .9); }
+
+:root[data-jsb-theme="light"] { --jsb-focus-ring: 0 0 0 2px var(--jsb-v1-gold), 0 0 0 4px rgba(247, 247, 245, .94); }
+
+:root[data-jsb-theme="neon"] { --jsb-focus-ring: 0 0 0 2px var(--jsb-v1-gold-bright), 0 0 0 4px rgba(13, 10, 26, .94); }
+
+.jsb-focus-bar,
+.jsb-week-chart,
+.jsb-eta { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  .jsb-focus-bar *, .jsb-week-chart *, .jsb-eta, .jsb-focus-target { animation: none !important; transition: none !important; }
+}
+
+/* v1.2.0-wave2：旧主题兼容层的万能面板与 ZIP 入口覆盖。 */
+.jsb-cmdk__footer,
+.jsb-cmdk__task-status,
+#jsb-zip-export-button { font-variant-numeric: tabular-nums; }
+
+.jsb-cmdk__footer { color: var(--jsb-v1-muted); border-color: rgba(255, 255, 255, .08); }
+.jsb-cmdk__task-status::before { box-shadow: 0 0 0 2px rgba(255, 215, 94, .06); }
+#jsb-zip-export-button:hover:not(:disabled) { color: var(--jsb-v1-gold-bright); }
+
+@media (prefers-reduced-motion: reduce) {
+  .jsb-cmdk__footer, .jsb-cmdk__task-status, #jsb-zip-export-button { animation: none !important; transition: none !important; }
+}
+
+/* v1.3.0：旧主题下沿用批量生产力与 minimap 状态层。 */
+.jsb-batchcreate-panel { background: rgba(3, 4, 5, .78); }
+.jsb-batchcreate-card { color: var(--jsb-v1-text); background: var(--jsb-v1-panel); border-color: var(--jsb-v1-line); box-shadow: 0 28px 90px rgba(0, 0, 0, .58), 0 0 0 1px rgba(255, 215, 94, .05) inset; }
+.jsb-batchcreate-subtitle,
+.jsb-batchcreate-progress,
+.jsb-batchcreate-preview__more { color: var(--jsb-v1-muted); }
+.jsb-batchcreate-close { color: var(--jsb-v1-muted); }
+.jsb-batchcreate-close:hover,
+.jsb-batchcreate-summary { color: var(--jsb-v1-gold-bright); }
+.jsb-batchcreate-input { color: var(--jsb-v1-text); background: rgba(255, 255, 255, .045); border-color: rgba(255, 255, 255, .14); }
+.jsb-batchcreate-input:focus { border-color: var(--jsb-v1-gold); box-shadow: 0 0 0 3px rgba(245, 180, 0, .14); }
+.jsb-batchcreate-preview { background: rgba(255, 255, 255, .035); border-color: rgba(255, 255, 255, .1); }
+.jsb-batchcreate-preview__item,
+.jsb-batchcreate-option,
+.jsb-batchcreate-result { color: var(--jsb-v1-text); }
+.jsb-batchcreate-option select { color: var(--jsb-v1-text); background: rgba(255, 255, 255, .06); border-color: rgba(255, 255, 255, .14); }
+.jsb-batchcreate-start { color: #17130a; background: linear-gradient(135deg, var(--jsb-v1-gold-bright), var(--jsb-v1-gold)); }
+.jsb-batchcreate-start:hover:not(:disabled) { box-shadow: 0 0 18px rgba(245, 180, 0, .34); }
+
+@media (prefers-reduced-motion: reduce) {
+  .jsb-batchcreate-start.is-running,
+  .react-flow__minimap-node { animation: none !important; transition: none !important; }
+}
+
+/* v1.7.0：连续复制生产面板。只负责呈现批量状态，不改变原任务卡结构。 */
+.jsb-batchcreate-sequential {
+  display: grid;
+  gap: 12px;
+  margin: 0 0 18px;
+  padding: 15px;
+  background: linear-gradient(145deg, rgba(245, 180, 0, .1), rgba(255, 255, 255, .025));
+  border: 1px solid rgba(245, 180, 0, .24);
+  border-radius: var(--r-md, 12px);
+}
+.jsb-batchcreate-mode-heading { display: grid; gap: 4px; }
+.jsb-batchcreate-mode-heading strong { color: var(--jsb-v1-gold-bright); font-size: 13px; }
+.jsb-batchcreate-mode-heading span,
+.jsb-batchcreate-sequential-hint { margin: 0; color: var(--jsb-v1-muted); font-size: 11px; line-height: 1.55; }
+.jsb-batchcreate-sequential-grid { display: grid; grid-template-columns: minmax(0, 1fr) 140px; gap: 10px; }
+.jsb-batchcreate-option--stack { display: grid; align-items: start; gap: 6px; }
+.jsb-batchcreate-sequential-prompt-label,
+.jsb-batchcreate-sequential-image-label { margin-top: 1px; }
+.jsb-batchcreate-sequential-prompt { box-sizing: border-box; width: 100%; min-height: 74px; resize: vertical; padding: 9px; color: var(--jsb-v1-text); background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); border-radius: var(--r-sm, 8px); font: 12px/1.55 var(--font-mono); }
+.jsb-batchcreate-sequential-prompt:focus,
+.jsb-batchcreate-sequential-images:focus { outline: 2px solid var(--jsb-v1-gold-bright); outline-offset: 2px; }
+.jsb-batchcreate-sequential-images { box-sizing: border-box; width: 100%; min-height: 34px; padding: 7px; color: var(--jsb-v1-text); background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); border-radius: var(--r-sm, 8px); font-size: 11px; }
+.jsb-batchcreate-sequential-images-summary { color: var(--jsb-v1-gold-bright); font: 11px/1.4 var(--font-mono); }
+.jsb-batchcreate-option--stack select,
+.jsb-batchcreate-sequential-quantity { box-sizing: border-box; width: 100%; min-height: 32px; padding: 0 9px; color: var(--jsb-v1-text); background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); border-radius: var(--r-sm, 8px); }
+.jsb-batchcreate-sequential-feedback { min-height: 18px; color: var(--jsb-v1-text); font: 11px/1.5 var(--font-mono); }
+.jsb-batchcreate-sequential-feedback[data-state="running"] { color: var(--jsb-v1-gold-bright); }
+.jsb-batchcreate-sequential-feedback[data-state="success"] { color: #61d49a; }
+.jsb-batchcreate-sequential-feedback[data-state="warning"] { color: #f5c45b; }
+.jsb-batchcreate-sequential-feedback[data-state="error"] { color: #ff8993; }
+.jsb-batchcreate-sequential-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.jsb-batchcreate-sequential-start,
+.jsb-batchcreate-sequential-stop { min-height: 32px; padding: 0 12px; border-radius: var(--r-sm, 8px); cursor: pointer; font-size: 11px; font-weight: 800; }
+.jsb-batchcreate-sequential-start { color: #17130a; background: linear-gradient(135deg, var(--jsb-v1-gold-bright), var(--jsb-v1-gold)); border: 0; }
+.jsb-batchcreate-sequential-stop { color: var(--jsb-v1-text); background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); }
+.jsb-batchcreate-sequential-start:disabled,
+.jsb-batchcreate-sequential-stop:disabled { cursor: not-allowed; opacity: .48; }
+.jsb-batchcreate-sequential-start:focus-visible,
+.jsb-batchcreate-sequential-stop:focus-visible,
+.jsb-batchcreate-sequential-source:focus-visible,
+.jsb-batchcreate-sequential-quantity:focus-visible { outline: 2px solid var(--jsb-v1-gold-bright); outline-offset: 2px; }
+@media (max-width: 560px) {
+  .jsb-batchcreate-sequential-grid { grid-template-columns: 1fr; }
+}
+
+/* v1.7.0：曜金黑收敛层。仅覆盖稳定 DOM 锚点，不改 React 状态或数据结构。 */
+:root {
+  --jsb-surface-0: #070809;
+  --jsb-surface-1: rgba(18, 21, 26, .9);
+  --jsb-surface-2: rgba(27, 32, 39, .88);
+  --jsb-border: rgba(255, 255, 255, .1);
+  --jsb-border-strong: rgba(255, 215, 94, .28);
+  --jsb-gold: #f5b400;
+  --jsb-gold-bright: #ffe08a;
+  --jsb-success: #45c98a;
+  --jsb-warning: #f2b84b;
+  --jsb-danger: #ee7d86;
+}
+
+:where(button, input, textarea, select, [role="button"]):focus-visible {
+  outline: 2px solid var(--jsb-gold-bright);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(245, 180, 0, .16);
+}
+
+:where(button, select):disabled,
+:where(button, select)[aria-disabled="true"] {
+  cursor: not-allowed;
+  filter: saturate(.65);
+  opacity: .55;
+}
+
+.task-card {
+  border-color: var(--jsb-border) !important;
+  background: linear-gradient(160deg, var(--jsb-surface-2), var(--jsb-surface-1)) !important;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .24), inset 0 1px 0 rgba(255, 255, 255, .035);
+  transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+
+.task-card:hover { border-color: rgba(255, 215, 94, .24) !important; box-shadow: 0 14px 32px rgba(0, 0, 0, .32), 0 0 0 1px rgba(255, 215, 94, .05) inset; }
+.task-card:has(.task-status[data-status="queued"]) { border-left: 3px solid var(--jsb-warning) !important; }
+.task-card:has(.task-status[data-status="sending"]),
+.task-card:has(.task-status[data-status="generating"]) { border-left: 3px solid var(--jsb-gold) !important; }
+.task-card:has(.task-status[data-status="completed"]) { border-left: 3px solid var(--jsb-success) !important; }
+.task-card:has(.task-status[data-status="failed"]),
+.task-card:has(.task-status[data-status="manual_action"]) { border-left: 3px solid var(--jsb-danger) !important; }
+
+.task-status[data-status="queued"],
+.task-status[data-status="sending"],
+.task-status[data-status="generating"] { color: var(--jsb-warning) !important; }
+.task-status[data-status="completed"] { color: var(--jsb-success) !important; }
+.task-status[data-status="failed"],
+.task-status[data-status="manual_action"] { color: var(--jsb-danger) !important; }
+.task-status-detail { max-width: 34ch; color: var(--text-2, #c5c8d0); line-height: 1.45; }
+
+#jsb-prompt-enhancer-modal { padding: clamp(10px, 3vw, 28px) !important; }
+#jsb-prompt-enhancer-modal .jsb-pe-card { width: min(820px, 100%); border-color: var(--jsb-border-strong); background: linear-gradient(155deg, #1b2027, #0d1014); }
+#jsb-prompt-enhancer-modal .jsb-pe-box { border-color: var(--jsb-border); background: rgba(255, 255, 255, .045); }
+#jsb-prompt-enhancer-modal .jsb-pe-new { border-color: rgba(255, 215, 94, .55); background: rgba(245, 180, 0, .08); }
+#jsb-prompt-enhancer-modal .jsb-pe-actions button { min-height: 36px; transition: transform .18s ease, border-color .18s ease, background .18s ease; }
+#jsb-prompt-enhancer-modal .jsb-pe-actions button:hover { transform: translateY(-1px); }
+
+@media (max-width: 640px) {
+  #jsb-prompt-enhancer-modal .jsb-pe-card { max-height: 92vh; padding: 12px; border-radius: 14px; }
+  #jsb-prompt-enhancer-modal .jsb-pe-box { max-height: 25vh; }
+  #jsb-prompt-enhancer-modal .jsb-pe-new { max-height: 34vh; }
+  #jsb-prompt-enhancer-modal .jsb-pe-actions { position: sticky; bottom: 0; padding-top: 10px; background: linear-gradient(transparent, #0d1014 30%); }
+}
+
+:root[data-jsb-theme="light"] {
+  --jsb-surface-0: #f6f7f5;
+  --jsb-surface-1: rgba(255, 255, 255, .92);
+  --jsb-surface-2: #fff;
+  --jsb-border: rgba(29, 32, 28, .13);
+  --jsb-border-strong: rgba(168, 116, 0, .32);
+}
+
+:root[data-jsb-theme="neon"] {
+  --jsb-border-strong: rgba(67, 232, 255, .34);
+  --jsb-gold-bright: #74f1ff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-card,
+  #jsb-prompt-enhancer-modal *,
+  #jsb-prompt-enhancer-modal *::before,
+  #jsb-prompt-enhancer-modal *::after { animation: none !important; transition: none !important; }
+}
+
+/* v1.7.1：批量生图粘贴入口与可读性强化。 */
+.jsb-batchcreate-panel { color-scheme: dark; }
+.jsb-batchcreate-card {
+  width: min(760px, 94vw);
+  padding: 22px;
+  background: #101317;
+  border-color: rgba(255, 215, 94, .42);
+}
+.jsb-batchcreate-title { color: #fff8e8; font-size: 20px; letter-spacing: .01em; }
+.jsb-batchcreate-subtitle { color: #bfc5cd; font-size: 12px; }
+.jsb-batchcreate-sequential {
+  gap: 16px;
+  padding: 18px;
+  background: linear-gradient(145deg, #252114 0%, #171a1f 46%, #111418 100%);
+  border-color: rgba(245, 180, 0, .58);
+}
+.jsb-batchcreate-mode-heading { gap: 6px; }
+.jsb-batchcreate-mode-heading strong { color: #ffe08a; font-size: 15px; }
+.jsb-batchcreate-mode-heading span,
+.jsb-batchcreate-sequential-hint { color: #c7cdd5; font-size: 12px; line-height: 1.6; }
+.jsb-batchcreate-sequential-grid { grid-template-columns: minmax(0, 1fr) 168px; gap: 14px; }
+.jsb-batchcreate-option--stack { gap: 8px; color: #f4f6f8; font-size: 12px; font-weight: 750; }
+.jsb-batchcreate-sequential-prompt-label,
+.jsb-batchcreate-sequential-image-label { margin-top: 0; }
+.jsb-batchcreate-sequential-prompt {
+  min-height: 98px;
+  padding: 12px;
+  color: #fff;
+  background: #11151a;
+  border-color: #626b76;
+  font: 13px/1.65 var(--font-mono);
+}
+.jsb-batchcreate-sequential-prompt::placeholder { color: #9099a4; opacity: 1; }
+.jsb-batchcreate-option--stack select,
+.jsb-batchcreate-sequential-quantity {
+  min-height: 40px;
+  padding: 0 11px;
+  color: #fff !important;
+  background: #252a31 !important;
+  border-color: #68727e;
+  font-size: 13px;
+  font-weight: 700;
+  color-scheme: dark;
+}
+.jsb-batchcreate-option--stack select option,
+.jsb-batchcreate-option--stack select optgroup,
+.jsb-batchcreate-options select option {
+  color: #f8fafc !important;
+  background: #1b2027 !important;
+}
+.jsb-batchcreate-paste-label { color: #f4f6f8; font-size: 12px; font-weight: 750; }
+.jsb-batchcreate-paste-zone {
+  display: grid;
+  min-height: 88px;
+  place-content: center;
+  gap: 7px;
+  padding: 14px;
+  color: #fff8e8;
+  background: rgba(245, 180, 0, .075);
+  border: 1px dashed rgba(255, 215, 94, .7);
+  border-radius: 12px;
+  cursor: pointer;
+  text-align: center;
+  transition: background .18s ease, border-color .18s ease, transform .18s ease;
+}
+.jsb-batchcreate-paste-zone:hover,
+.jsb-batchcreate-paste-zone:focus-visible {
+  background: rgba(245, 180, 0, .14);
+  border-color: #ffe08a;
+  box-shadow: 0 0 0 3px rgba(245, 180, 0, .13);
+  outline: 0;
+  transform: translateY(-1px);
+}
+.jsb-batchcreate-paste-zone__title { font-size: 14px; }
+.jsb-batchcreate-paste-zone__hint { color: #c7cdd5; font-size: 12px; }
+.jsb-batchcreate-paste-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  min-height: 0;
+  margin-top: 2px;
+}
+.jsb-batchcreate-paste-preview:empty { display: none; }
+.jsb-batchcreate-paste-preview__item {
+  display: grid;
+  width: 84px;
+  gap: 4px;
+  margin: 0;
+  overflow: hidden;
+  padding: 5px;
+  background: #0d1014;
+  border: 1px solid #4e5864;
+  border-radius: 9px;
+}
+.jsb-batchcreate-paste-preview__image { display: block; width: 72px; height: 62px; object-fit: contain; border-radius: 5px; background: #20252c; }
+.jsb-batchcreate-paste-preview__caption { overflow: hidden; color: #cbd1d8; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.jsb-batchcreate-sequential-images-summary { color: #ffe08a; font: 12px/1.45 var(--font-mono); }
+.jsb-batchcreate-paste-clear {
+  justify-self: start;
+  min-height: 30px;
+  padding: 0 10px;
+  color: #e7ebef;
+  background: #252a31;
+  border: 1px solid #68727e;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+}
+.jsb-batchcreate-paste-clear:hover:not(:disabled) { color: #fff8e8; border-color: #ffe08a; background: #30363e; }
+.jsb-batchcreate-paste-clear:disabled { cursor: not-allowed; opacity: .46; }
+.jsb-batchcreate-sequential-feedback {
+  min-height: 22px;
+  padding: 8px 10px;
+  color: #e4e8ed;
+  background: rgba(255, 255, 255, .045);
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 8px;
+  font: 12px/1.5 var(--font-mono);
+}
+.jsb-batchcreate-sequential-start,
+.jsb-batchcreate-sequential-stop { min-height: 40px; padding: 0 15px; font-size: 13px; }
+.jsb-batchcreate-label { color: #edf0f4; font-size: 13px; }
+.jsb-batchcreate-input { font-size: 13px; }
+
+@media (max-width: 560px) {
+  .jsb-batchcreate-card { padding: 16px; }
+  .jsb-batchcreate-sequential { padding: 14px; }
+  .jsb-batchcreate-sequential-grid { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jsb-batchcreate-paste-zone { transition: none; }
+}

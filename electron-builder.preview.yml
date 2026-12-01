@@ -1,0 +1,33 @@
+appId: com.jsb.desktop.studio.rc
+productName: 画境 AI 画布候选版
+executableName: 画境 AI 画布候选版
+extraMetadata:
+  name: jsb-desktop-studio-rc
+  productName: 画境 AI 画布候选版
+artifactName: Huajing-AI-Canvas-${version}-${os}-${arch}.${ext}
+asar: true
+compression: normal
+directories:
+  output: dist-preview
+files:
+  - package.json
+  - src/**
+  - renderer/canvas/**
+win:
+  icon: icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  installerIcon: icon.ico
+  uninstallerIcon: icon.ico
+  include: build/installer.nsh
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: false
+  createStartMenuShortcut: false
+  shortcutName: 画境 AI 画布候选版
+  runAfterFinish: false

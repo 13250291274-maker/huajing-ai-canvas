@@ -1,0 +1,102 @@
+.jsb-node-arrange-menu {
+  position: fixed;
+  z-index: 10020;
+  width: 172px;
+  max-height: calc(100vh - 16px);
+  overflow: visible;
+  box-sizing: border-box;
+  padding: 5px;
+  color: #f2f3f5;
+  background: rgba(25, 27, 31, 0.97);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 9px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  font: 12px/1.35 system-ui, -apple-system, "Segoe UI", sans-serif;
+  user-select: none;
+}
+
+.jsb-node-arrange-menu__item {
+  position: relative;
+}
+
+.jsb-node-arrange-menu__item + .jsb-node-arrange-menu__item {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.jsb-node-arrange-menu__trigger,
+.jsb-node-arrange-menu__action {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.jsb-node-arrange-menu__trigger {
+  justify-content: space-between;
+}
+
+.jsb-node-arrange-menu__trigger:hover,
+.jsb-node-arrange-menu__trigger:focus-visible,
+.jsb-node-arrange-menu__action:hover,
+.jsb-node-arrange-menu__action:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+  outline: none;
+}
+
+.jsb-node-arrange-menu__arrow {
+  margin-left: 12px;
+  color: #a9adb5;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.jsb-node-arrange-menu.is-submenu-left .jsb-node-arrange-menu__arrow {
+  transform: rotate(180deg);
+}
+
+.jsb-node-arrange-menu__submenu {
+  position: absolute;
+  top: -5px;
+  left: 100%;
+  display: none;
+  width: 176px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 5px;
+  background: rgba(25, 27, 31, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.jsb-node-arrange-menu.is-submenu-left .jsb-node-arrange-menu__submenu {
+  right: 100%;
+  left: auto;
+}
+
+.jsb-node-arrange-menu__item:hover > .jsb-node-arrange-menu__submenu,
+.jsb-node-arrange-menu__item:focus-within > .jsb-node-arrange-menu__submenu,
+.jsb-node-arrange-menu__item.is-open > .jsb-node-arrange-menu__submenu {
+  display: block;
+}
+
+.jsb-node-arrange-menu__action:disabled {
+  color: #777b83;
+  cursor: not-allowed;
+}
+
+.jsb-node-arrange-menu__action:disabled:hover {
+  background: transparent;
+}

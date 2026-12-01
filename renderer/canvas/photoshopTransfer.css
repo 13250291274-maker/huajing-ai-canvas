@@ -1,0 +1,93 @@
+.jsb-photoshop-preview {
+  position: relative;
+}
+
+.jsb-photoshop-image-action {
+  position: absolute;
+  z-index: 18;
+  top: 8px;
+  right: 8px;
+  width: 32px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .28);
+  border-radius: 7px;
+  color: #f5f5f6;
+  background: rgba(18, 18, 20, .86);
+  font: 700 11px/1 system-ui, sans-serif;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .12s ease, background .12s ease;
+}
+
+.jsb-photoshop-preview:hover > .jsb-photoshop-image-action,
+.jsb-photoshop-preview:focus-within > .jsb-photoshop-image-action,
+.react-flow__node.selected .jsb-photoshop-image-action {
+  opacity: 1;
+}
+
+.jsb-photoshop-image-action[data-connected="true"] {
+  border-color: rgba(255, 255, 255, .55);
+}
+
+.jsb-photoshop-image-action:hover {
+  background: rgba(42, 42, 46, .96);
+}
+
+.jsb-photoshop-menu {
+  position: fixed;
+  z-index: 12000;
+  display: grid;
+  width: 244px;
+  gap: 4px;
+  padding: 8px;
+  color: #f1f1f2;
+  background: rgba(28, 28, 30, .98);
+  border: 1px solid #444448;
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, .48);
+  backdrop-filter: blur(12px);
+  font: 12px/1.4 system-ui, sans-serif;
+}
+
+.jsb-photoshop-menu__status {
+  padding: 5px 8px 7px;
+  color: #aaaab0;
+  font-size: 11px;
+}
+
+.jsb-photoshop-menu__action {
+  min-height: 34px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  color: #ededee;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.jsb-photoshop-menu__action:hover:not(:disabled),
+.jsb-photoshop-menu__action:focus-visible {
+  color: #fff;
+  background: #3a3a3d;
+  outline: none;
+}
+
+.jsb-photoshop-menu__action:disabled {
+  color: #77777c;
+  cursor: not-allowed;
+}
+
+.jsb-photoshop-menu__divider {
+  height: 1px;
+  margin: 3px 2px;
+  background: #3d3d41;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jsb-photoshop-image-action {
+    transition: none;
+  }
+}

@@ -1,0 +1,837 @@
+#jsb-workbench[data-ui-version="2"] {
+  --bg-0: #101819;
+  --bg-1: #172223;
+  --bg-2: #202e2f;
+  --bg-hover: #293a3a;
+  --bg-active: #1d3936;
+  --line-1: #314243;
+  --line-2: #405657;
+  --line-3: #54716e;
+  --text-1: #edf5f2;
+  --text-2: #afc1bd;
+  --text-3: #829793;
+  --accent-ring: #64d8c3;
+  --hj-accent: #52cbb3;
+  --hj-accent-strong: #238c7d;
+  --hj-shadow: 0 18px 46px rgba(0, 0, 0, .27);
+  color-scheme: dark;
+}
+
+#jsb-workbench[data-ui-version="2"][data-theme="light"] {
+  --bg-0: #f4f7f6;
+  --bg-1: #ffffff;
+  --bg-2: #edf3f1;
+  --bg-hover: #e5efec;
+  --bg-active: #d8efea;
+  --line-1: #dce6e2;
+  --line-2: #cbdad5;
+  --line-3: #9fbab2;
+  --text-1: #19312e;
+  --text-2: #526d67;
+  --text-3: #738b85;
+  --accent-ring: #178b78;
+  --hj-accent: #147c6e;
+  --hj-accent-strong: #0d675c;
+  --hj-shadow: 0 18px 46px rgba(34, 64, 57, .16);
+  color-scheme: light;
+}
+
+#jsb-workbench[data-ui-version="2"],
+#jsb-workbench[data-ui-version="2"] * {
+  color: var(--text-1);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-layout {
+  grid-template-columns: minmax(205px, 224px) minmax(0, 1fr) minmax(230px, 270px);
+  background: var(--bg-0);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-header,
+#jsb-workbench[data-ui-version="2"] .wb-navigation,
+#jsb-workbench[data-ui-version="2"] .wb-details {
+  background: var(--bg-1);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-header {
+  padding-inline: 24px;
+  box-shadow: 0 1px 0 var(--line-1);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-navigation,
+#jsb-workbench[data-ui-version="2"] .wb-details {
+  padding: 20px 14px;
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-content {
+  padding: clamp(14px, 2.2vw, 30px);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-view-title {
+  font-size: 21px;
+  letter-spacing: -.02em;
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-nav-button[aria-current="page"],
+#jsb-workbench[data-ui-version="2"] .wb-button:not(.wb-button--quiet) {
+  border-color: color-mix(in srgb, var(--hj-accent) 45%, var(--line-2));
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-nav-button[aria-current="page"] {
+  background: var(--bg-active);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-button:not(.wb-button--quiet):hover {
+  background: var(--bg-active);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-button:focus-visible,
+#jsb-workbench[data-ui-version="2"] .wb-nav-button:focus-visible,
+#jsb-workbench[data-ui-version="2"] .wb-input:focus-visible,
+#jsb-workbench[data-ui-version="2"] select:focus-visible {
+  outline-color: var(--accent-ring);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] {
+  grid-template-columns: 72px minmax(0, 1fr) minmax(230px, 270px);
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-navigation {
+  padding-inline: 8px;
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-heading,
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-project-list,
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-project-actions,
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-create-project,
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-field {
+  display: none;
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-nav-button {
+  padding-inline: 4px;
+  overflow: hidden;
+  font-size: 0;
+  text-align: center;
+}
+
+#jsb-workbench[data-ui-version="2"] .wb-layout[data-sidebar-collapsed="true"] .wb-nav-button::before {
+  content: attr(data-collapsed-label);
+  font-size: 13px;
+}
+
+#jsb-workbench[data-ui-version="2"] [hidden] {
+  display: none;
+}
+
+#jsb-workbench .hj-gallery {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  min-width: 0;
+}
+
+#jsb-workbench .hj-gallery__header,
+#jsb-workbench .hj-gallery__filters,
+#jsb-workbench .hj-gallery__layout-controls,
+#jsb-workbench .hj-gallery__size-controls,
+#jsb-workbench .hj-gallery__backdrop-controls,
+#jsb-workbench .hj-gallery__selection-actions,
+#jsb-workbench .hj-gallery__viewer-toolbar,
+#jsb-workbench .hj-gallery__pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+#jsb-workbench .hj-gallery__header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--line-1) 70%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-1) 86%, transparent);
+  backdrop-filter: blur(14px);
+}
+
+#jsb-workbench .hj-gallery__filters,
+#jsb-workbench .hj-gallery__size-controls,
+#jsb-workbench .hj-gallery__backdrop-controls {
+  padding: 3px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-2) 72%, transparent);
+}
+
+#jsb-workbench .hj-gallery__size-controls {
+  margin-left: 4px;
+}
+
+#jsb-workbench .hj-gallery__button {
+  min-height: 30px;
+  padding: 5px 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--text-2);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color .16s ease, color .16s ease, border-color .16s ease, transform .14s ease;
+}
+
+#jsb-workbench .hj-gallery__button--compact {
+  min-height: 26px;
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+#jsb-workbench .hj-gallery__button--primary {
+  color: var(--accent-text, #111);
+  background: var(--hj-accent);
+  border-color: var(--hj-accent);
+  font-weight: 650;
+}
+
+#jsb-workbench .hj-gallery__button:hover {
+  color: var(--text-1);
+  background: color-mix(in srgb, var(--bg-3, #232329) 85%, transparent);
+}
+
+#jsb-workbench .hj-gallery__button[aria-pressed="true"] {
+  color: var(--text-1);
+  border-color: color-mix(in srgb, var(--hj-accent) 45%, transparent);
+  background: color-mix(in srgb, var(--hj-accent) 16%, var(--bg-2));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .18);
+}
+
+#jsb-workbench .hj-gallery__button:focus-visible,
+#jsb-workbench .hj-gallery__select:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+
+#jsb-workbench .hj-gallery__button:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
+
+#jsb-workbench .hj-gallery__items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+  align-items: start;
+  gap: 16px;
+  min-width: 0;
+}
+
+#jsb-workbench .hj-gallery__items[data-thumb-size="sm"] {
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: 12px;
+}
+
+#jsb-workbench .hj-gallery__items[data-thumb-size="lg"] {
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 18px;
+}
+
+#jsb-workbench[data-density="compact"] .hj-gallery__items {
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 10px;
+}
+
+/* 花瓣 / Eagle 风格瀑布流：按图片原比例自然铺排 */
+#jsb-workbench .hj-gallery__items[data-layout="masonry"] {
+  display: block;
+  column-width: 248px;
+  column-gap: 16px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="masonry"][data-thumb-size="sm"] {
+  column-width: 184px;
+  column-gap: 12px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="masonry"][data-thumb-size="lg"] {
+  column-width: 320px;
+  column-gap: 18px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="masonry"] .hj-gallery__card {
+  display: grid;
+  break-inside: avoid;
+  margin-bottom: 16px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="masonry"] .hj-gallery__image-frame {
+  aspect-ratio: auto;
+  min-height: 140px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="masonry"] .hj-gallery__thumbnail {
+  width: 100%;
+  height: auto;
+  max-height: 520px;
+  object-fit: contain;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="list"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="list"] .hj-gallery__card {
+  grid-template-columns: 168px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  padding: 10px 14px 10px 10px;
+  gap: 4px 14px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="list"] .hj-gallery__image-frame {
+  grid-row: 1 / span 2;
+  border-radius: 10px;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="list"] .hj-gallery__card-actions {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+  padding: 0;
+  background: transparent;
+  grid-column: 3;
+  grid-row: 1 / span 2;
+}
+
+#jsb-workbench .hj-gallery__items[data-layout="list"] .hj-gallery__select-label {
+  position: static;
+  opacity: 1;
+  background: transparent;
+  border: 0;
+  padding: 0 6px 0 0;
+}
+
+/* 沉浸式无边画廊卡片 */
+#jsb-workbench .hj-gallery__card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--line-1) 75%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-1) 92%, #000);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .14);
+  transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+
+#jsb-workbench .hj-gallery__card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--line-3, #4a4a55) 85%, transparent);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, .28);
+}
+
+#jsb-workbench .hj-gallery__card[data-selected="true"] {
+  border-color: var(--hj-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hj-accent) 36%, transparent), 0 10px 24px rgba(0, 0, 0, .26);
+}
+
+#jsb-workbench .hj-gallery__image-frame {
+  grid-column: 1 / -1;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 0;
+  background-color: #111318;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, .035) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, .035) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, .035) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, .035) 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+  cursor: zoom-in;
+}
+
+#jsb-workbench .hj-gallery__thumbnail {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: transform .26s cubic-bezier(.22, 1, .36, 1);
+}
+
+#jsb-workbench .hj-gallery__card:hover .hj-gallery__thumbnail {
+  transform: scale(1.025);
+}
+
+#jsb-workbench .hj-gallery__open-image {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+#jsb-workbench .hj-gallery__caption {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+#jsb-workbench .hj-gallery__title {
+  grid-column: 1;
+  padding: 9px 6px 9px 12px;
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#jsb-workbench .hj-gallery__dimensions {
+  grid-column: 2;
+  margin: 0;
+  padding: 9px 12px 9px 4px;
+  color: var(--text-3, var(--text-2));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#jsb-workbench .hj-gallery__card > .hj-gallery__meta {
+  grid-column: 1 / -1;
+  margin: -4px 0 8px;
+  padding: 0 12px;
+  color: var(--text-3, var(--text-2));
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: .78;
+}
+
+#jsb-workbench .hj-gallery__meta,
+#jsb-workbench .hj-gallery__empty,
+#jsb-workbench .hj-gallery__status {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 悬停玻璃态操作浮层（花瓣 / Eagle 风格） */
+#jsb-workbench .hj-gallery__card-actions {
+  position: absolute;
+  inset: 0 0 auto 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 9px 10px;
+  background: linear-gradient(180deg, rgba(8, 10, 14, .72) 0%, rgba(8, 10, 14, .28) 65%, transparent 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s ease;
+}
+
+#jsb-workbench .hj-gallery__card:hover .hj-gallery__card-actions,
+#jsb-workbench .hj-gallery__card:focus-within .hj-gallery__card-actions,
+#jsb-workbench .hj-gallery__card[data-selected="true"] .hj-gallery__card-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+#jsb-workbench .hj-gallery__card-actions .hj-gallery__button {
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 999px;
+  color: #f4f5f7;
+  background: rgba(16, 18, 24, .74);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
+}
+
+#jsb-workbench .hj-gallery__card-actions .hj-gallery__button:hover {
+  border-color: var(--hj-accent);
+  background: rgba(24, 28, 38, .92);
+}
+
+#jsb-workbench .hj-gallery__select {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--hj-accent);
+  cursor: pointer;
+}
+
+#jsb-workbench .hj-gallery__select-label {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 999px;
+  color: #f4f5f7;
+  background: rgba(16, 18, 24, .74);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+#jsb-workbench .hj-gallery__legacy-notice,
+#jsb-workbench .hj-gallery__error {
+  margin: 0;
+  color: #d9ab69;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+#jsb-workbench .hj-gallery__pagination {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+#jsb-workbench .hj-gallery__page-count,
+#jsb-workbench .hj-gallery__selection-count,
+#jsb-workbench .hj-gallery__viewer-title,
+#jsb-workbench .hj-gallery__viewer-entry-title,
+#jsb-workbench .hj-gallery__section-title {
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+#jsb-workbench .hj-gallery__prompt-details {
+  padding: 8px 12px;
+  border: 1px solid var(--line-1);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-2) 70%, transparent);
+}
+
+#jsb-workbench .hj-gallery__prompt-title {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#jsb-workbench .hj-gallery__export-summary {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--line-1);
+  border-radius: 12px;
+  background: var(--bg-1);
+}
+
+/* 悬浮多选操作胶囊：未选中时折叠不占位 */
+#jsb-workbench .hj-gallery__selection-actions {
+  position: sticky;
+  bottom: 12px;
+  z-index: 5;
+  justify-self: center;
+  width: fit-content;
+  padding: 7px 14px;
+  border: 1px solid color-mix(in srgb, var(--hj-accent) 40%, var(--line-2));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-1) 92%, #000);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .38);
+  transition: opacity .16s ease, transform .16s ease;
+}
+
+#jsb-workbench .hj-gallery__selection-actions[data-has-selection="false"] {
+  position: static;
+  justify-self: end;
+  padding: 2px 6px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  opacity: .72;
+}
+
+/* 沉浸式全屏灯箱预览 */
+#jsb-workbench .hj-gallery__viewer-host {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(6, 8, 12, .88);
+  backdrop-filter: blur(16px);
+}
+
+#jsb-workbench .hj-gallery__viewer {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  width: min(1320px, 100%);
+  max-height: calc(100vh - 40px);
+  padding: 14px 16px 16px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg-1) 96%, #06080c);
+  box-shadow: 0 24px 72px rgba(0, 0, 0, .6);
+  min-width: 0;
+  overflow: auto;
+}
+
+#jsb-workbench .hj-gallery__viewer-toolbar {
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-1) 70%, transparent);
+}
+
+#jsb-workbench .hj-gallery__viewer-title {
+  margin: 0 auto 0 8px;
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#jsb-workbench .hj-gallery__viewer-frame {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 360px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: grab;
+}
+
+#jsb-workbench .hj-gallery__viewer-frame:active {
+  cursor: grabbing;
+}
+
+#jsb-workbench .hj-gallery__original {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+#jsb-workbench .hj-gallery__viewer-scroll {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  max-height: min(72vh, 760px);
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-1);
+  border-radius: 14px;
+  background: #0a0c10;
+  cursor: grab;
+}
+
+#jsb-workbench .hj-gallery__viewer[data-backdrop="checker"] .hj-gallery__viewer-scroll {
+  background-color: #16181f;
+  background-image:
+    linear-gradient(45deg, #252834 25%, transparent 25%),
+    linear-gradient(-45deg, #252834 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #252834 75%),
+    linear-gradient(-45deg, transparent 75%, #252834 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+#jsb-workbench .hj-gallery__viewer[data-backdrop="light"] .hj-gallery__viewer-scroll {
+  background: #f3f4f6;
+}
+
+#jsb-workbench .hj-gallery__viewer-scroll:active {
+  cursor: grabbing;
+}
+
+#jsb-workbench .hj-gallery__viewer-frame[data-aspect-ratio="4:3"] {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: min(64vh, 660px);
+  min-width: 0;
+  min-height: 300px;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+#jsb-workbench .hj-gallery__viewer-frame[data-scale="actual"] {
+  width: max-content;
+  height: max-content;
+  min-width: 100%;
+  min-height: 100%;
+}
+
+#jsb-workbench .hj-gallery__original--actual {
+  max-width: none;
+  max-height: none;
+}
+
+#jsb-workbench .hj-gallery__comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+}
+
+#jsb-workbench .hj-gallery__viewer-entry {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+#jsb-workbench .hj-gallery__viewer-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+#jsb-workbench .hj-gallery__comparison .hj-gallery__viewer-scroll {
+  max-height: min(62vh, 660px);
+}
+
+#jsb-workbench .hj-gallery__comparison .hj-gallery__viewer-frame {
+  min-height: 280px;
+  min-width: 0;
+}
+
+#jsb-workbench .hj-gallery__prompt {
+  max-width: 860px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#jsb-workbench-settings .wb-feature-settings__section-title {
+  margin: 20px 0 0;
+  font-size: 15px;
+}
+
+@media (max-width: 1180px) {
+  #jsb-workbench[data-ui-version="2"] .wb-layout {
+    grid-template-columns: minmax(170px, 190px) minmax(0, 1fr);
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-details {
+    display: none;
+  }
+
+  #jsb-workbench .hj-gallery__items {
+    grid-template-columns: repeat(auto-fill, minmax(min(224px, 42vw), 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  #jsb-workbench[data-ui-version="2"] .wb-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-navigation {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    padding: 8px 10px;
+    overflow: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-1);
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-navigation > .wb-heading {
+    display: none;
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-nav-list {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-nav-button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-project-list {
+    display: flex;
+    gap: 6px;
+    max-height: 42px;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-project-button {
+    flex: 0 0 140px;
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-project-actions,
+  #jsb-workbench[data-ui-version="2"] .wb-create-project {
+    display: flex;
+    gap: 6px;
+    margin-top: 0;
+  }
+
+  #jsb-workbench[data-ui-version="2"] .wb-create-project > .wb-input {
+    flex: 1 1 auto;
+  }
+
+  #jsb-workbench .hj-gallery__items,
+  #jsb-workbench[data-density="compact"] .hj-gallery__items {
+    grid-template-columns: repeat(auto-fill, minmax(min(190px, 44vw), 1fr));
+  }
+
+  #jsb-workbench .hj-gallery__comparison {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #jsb-workbench .hj-gallery__viewer-frame {
+    min-height: 260px;
+  }
+}
+
+@media (max-width: 480px) {
+  #jsb-workbench[data-ui-version="2"] .wb-create-project {
+    display: none;
+  }
+
+  #jsb-workbench .hj-gallery__items,
+  #jsb-workbench[data-density="compact"] .hj-gallery__items {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
