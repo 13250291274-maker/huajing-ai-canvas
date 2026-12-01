@@ -45,7 +45,7 @@
 ### 最新安装包
 
 - **最新版本下载页**：[GitHub Releases（Latest）](https://github.com/13250291274-maker/huajing-ai-canvas/releases/latest)
-- **当前已发布版本（v2.5.0）**：[Huajing-AI-Canvas-2.5.0-win-x64.exe](https://github.com/13250291274-maker/huajing-ai-canvas/releases/tag/v2.5.0)
+- 当前已发布版本：`v2.5.0`（安装包文件名：`Huajing-AI-Canvas-2.5.0-win-x64.exe`，请通过上方 Latest 入口获取）
 
 ### 系统要求
 
@@ -77,8 +77,10 @@
 
 ## 本地开发与验证（开发者参考）
 
+> 运行全量测试需要安装完整依赖（含 `devDependencies`，例如 `electron-builder` 的打包模板）。
+
 ```bash
-npm ci --omit=dev
+npm ci
 npm test
 npm run verify-release
 ```
