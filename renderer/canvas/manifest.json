@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "画境 AI 画布",
   "description": "无限画布管理 ChatOpens、Gemini 与 ChatGPT 网页生图任务；支持参考图、结果回传与重试；保留 ChatOpens 镜像切换、任务队列、画布和媒体生命周期。",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "permissions": [
     "storage",
     "unlimitedStorage",
