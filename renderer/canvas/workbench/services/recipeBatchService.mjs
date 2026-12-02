@@ -9,6 +9,7 @@ import {
 } from "../domain/creationRecipe.mjs";
 import { batchTagForRun, canResumeRecipeItemStage, planRecipeBatch } from "../domain/recipeBatchPlanner.mjs";
 import { buildFissionBatchItems, fissionSpecTag, parentTagForResult, planSizeFission } from "../domain/sizeFissionPlanner.mjs";
+import { assertNotTextCompositeForAI, stripTextLayersFromAiPayload } from "../domain/textLayer.mjs";
 import { createExportPlan } from "../domain/exportPlanner.mjs";
 
 export const IN_FLIGHT_CANCEL_WARNING = "上游可能已提交、可能已产生扣费。取消仅表示不再续跑、不再纳入本次结果，不会删除已有记录。";
@@ -149,14 +150,18 @@ export function createRecipeBatchService({
   }
 
   async function createBatch({ recipeId, items, batchRunId, variableValues } = {}) {
+    for (const item of Array.isArray(items) ? items : []) {
+      assertNotTextCompositeForAI(item);
+    }
+    const sanitizedItems = stripTextLayersFromAiPayload(items);
     const recipe = await findRecipeOrSample(recipeId);
     if (!recipe) throw new RangeError("找不到指定创作配方。");
     const runId = batchRunId || newId("rbatch");
     const planned = planRecipeBatch({
       batchRunId: runId,
       recipe,
-      items,
-      variableValues,
+      items: sanitizedItems,
+      variableValues: stripTextLayersFromAiPayload(variableValues),
       now
     });
     return recipeStore.createRecipeBatchRun(planned.batchRun, planned.items);
@@ -510,7 +515,9 @@ export function createRecipeBatchService({
     customSpec = null,
     batchRunId
   } = {}) {
-    const plan = planSizeFission({ source, specs, safeZone, fillMode, allowScaleDown, customSpec });
+    assertNotTextCompositeForAI(source);
+    const cleanSource = stripTextLayersFromAiPayload(source);
+    const plan = planSizeFission({ source: cleanSource, specs, safeZone, fillMode, allowScaleDown, customSpec });
     if (plan.hasOverflow) {
       throw new RangeError(plan.warnings[0] || "主体安全区无法完整放入目标尺寸，请调整安全区或增大目标宽高。");
     }

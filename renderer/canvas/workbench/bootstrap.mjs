@@ -31,6 +31,14 @@ import { decodeRgbaPng, decodeSelectionMaskPng, encodeRgbaPng, encodeSelectionMa
 import { createGalleryPreferences } from "./domain/galleryPreferences.mjs";
 import { matchLegacyGalleryStars } from "./domain/legacyGalleryMigration.mjs";
 import { createWorkbenchFeatureSwitches } from "./services/featureSwitches.mjs";
+import { createTextLayerCompositeService } from "./services/textLayerCompositeService.mjs";
+import {
+  TEXT_LAYER_TOGGLE_STORAGE_KEY,
+  assertNotTextCompositeForAI,
+  buildTextLayerTargetKey,
+  normalizeTextLayer,
+  stripTextLayersFromAiPayload
+} from "./domain/textLayer.mjs";
 import { createWorkbenchDb, createWorkbenchDbClient } from "./storage/workbenchDb.mjs";
 import * as corePortableStorage from "./storage/corePortableStorage.mjs";
 import { createPortableBackupService, createPortableBlobDigest } from "./storage/portableBackupService.mjs";
@@ -135,9 +143,30 @@ export function installWorkbench(windowObject = globalThis) {
   let creativeStudioController = null;
   let creativeFlowController = null;
   let recipeBatchService = null;
+  let textLayerCompositeService = null;
   let autoBackupService = null;
   let storageCleanerService = null;
   let latestCleanupScan = null;
+  const baseDimensionsByKey = {};
+  let textLayersEnabled = (() => {
+    try {
+      const raw = featureStorage?.getItem?.(TEXT_LAYER_TOGGLE_STORAGE_KEY);
+      return raw === null || raw === undefined ? true : raw !== "false" && raw !== "0";
+    } catch {
+      return true;
+    }
+  })();
+
+  async function refreshTextLayers() {
+    if (!workbenchDbClient?.textLayerStore?.listTextLayers) return [];
+    const layers = await workbenchDbClient.textLayerStore.listTextLayers().catch(() => []);
+    shell?.setStudioData({
+      textLayers: Array.isArray(layers) ? layers : [],
+      textLayersEnabled,
+      baseDimensionsByKey: { ...baseDimensionsByKey }
+    });
+    return layers;
+  }
   let currentRefinementJobId = null;
   let currentRefinementJobOffset = 0;
   let currentRefinementFavoriteOffset = 0;
@@ -424,6 +453,10 @@ export function installWorkbench(windowObject = globalThis) {
       if (shell.isOpen() && ["workflows", "gallery", "assets", "exports"].includes(router.getState().view)) {
         if (router.getState().view === "gallery" && shell.isNewGalleryEnabled()) await migrateLegacyGalleryStars();
         await studioController?.refresh({ view: router.getState().view, currentProjectId: router.getState().projectId });
+      }
+      if (shell.isOpen() && router.getState().view === "canvas") {
+        await studioController?.refresh({ view: "gallery", currentProjectId: router.getState().projectId }).catch(() => {});
+        await refreshTextLayers();
       }
       return true;
     } catch {
@@ -769,6 +802,8 @@ export function installWorkbench(windowObject = globalThis) {
       if (action === "refinement-favorite-source") {
         const favoriteId = typeof payload.favoriteId === "string" ? payload.favoriteId : "";
         if (!favoriteId) throw new TypeError("请选择一张独立收藏原图。");
+        const favoriteRecord = await workbenchDbClient.collectionStore?.getFavorite?.(favoriteId).catch(() => null);
+        assertNotTextCompositeForAI(favoriteRecord);
         preferredRefinementSource = { favoriteId, requestId: ++refinementSourceRequestId };
         router.navigate("refinement");
         shell.render();
@@ -782,6 +817,7 @@ export function installWorkbench(windowObject = globalThis) {
           workbenchDbClient.collectionStore.getFavorite(favoriteId),
           workbenchDbClient.collectionStore.loadFavoriteBlob(favoriteId)
         ]);
+        assertNotTextCompositeForAI(favorite);
         if (!favorite || !(blob instanceof Blob) || !favorite.mimeType?.startsWith("image/")) {
           throw new Error("找不到可读取的独立收藏原图。");
         }
@@ -999,6 +1035,7 @@ export function installWorkbench(windowObject = globalThis) {
         return { status: "unavailable" };
       }
       try {
+        for (const item of items) assertNotTextCompositeForAI(item);
         const prepared = [];
         for (let i = 0; i < items.length; i += 1) {
           const item = items[i];
@@ -1086,11 +1123,93 @@ export function installWorkbench(windowObject = globalThis) {
     }
     if (action === "open-size-fission") {
       const sourceItem = payload?.item || null;
+      try {
+        assertNotTextCompositeForAI(sourceItem);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "该图片不可用于尺寸裂变。";
+        shell?.setStatus(msg);
+        return { status: "rejected", error: msg };
+      }
       shell?.setStudioData({ fissionSource: sourceItem });
       router.navigate("workflows");
       shell?.render();
       shell?.setStatus(sourceItem ? `已选定裂变原图：${sourceItem.title || sourceItem.name || sourceItem.resultId || sourceItem.assetId}` : "请在「一键尺寸裂变」中选择原图。");
       return { status: "ok", fissionSource: sourceItem };
+    }
+    if ([
+      "open-text-layer-editor",
+      "select-text-layer-base",
+      "save-text-layer",
+      "delete-text-layer",
+      "export-text-composite",
+      "toggle-text-layers"
+    ].includes(action)) {
+      if (action === "toggle-text-layers") {
+        textLayersEnabled = Boolean(payload?.enabled);
+        try { featureStorage?.setItem?.(TEXT_LAYER_TOGGLE_STORAGE_KEY, textLayersEnabled ? "true" : "false"); } catch {}
+        shell?.setStudioData({ textLayersEnabled });
+        shell?.setStatus(textLayersEnabled ? "已开启文字层（画面与文案分离）。" : "已关闭文字层，画布恢复原有默认行为。");
+        return { status: "ok", textLayersEnabled };
+      }
+      if (!workbenchDbClient?.textLayerStore || !textLayerCompositeService) {
+        shell?.setStatus("文字层服务尚未准备好。");
+        return { status: "unavailable" };
+      }
+      try {
+        if (action === "open-text-layer-editor" || action === "select-text-layer-base") {
+          const baseItem = payload?.item || null;
+          assertNotTextCompositeForAI(baseItem);
+          if (baseItem) {
+            const key = buildTextLayerTargetKey(baseItem);
+            const dims = await textLayerCompositeService.readBaseDimensions(baseItem).catch(() => null);
+            if (dims?.width && dims?.height) baseDimensionsByKey[key] = dims;
+            await refreshTextLayers();
+            shell?.setStudioData({
+              textLayerBaseItem: baseItem,
+              textLayerBaseJustSelected: true,
+              baseDimensionsByKey: { ...baseDimensionsByKey }
+            });
+          }
+          if (action === "open-text-layer-editor") {
+            router.navigate("canvas");
+            await studioController?.refresh({ view: "gallery", currentProjectId: router.getState().projectId }).catch(() => {});
+            shell?.render();
+          }
+          shell?.setStatus(baseItem ? `已选定排版底图：${baseItem.title || baseItem.name || baseItem.resultId || baseItem.assetId}` : "请选择底图开始文字排版。");
+          return { status: "ok", baseItem };
+        }
+        if (action === "save-text-layer") {
+          const normalized = normalizeTextLayer(payload?.layer);
+          const saved = await workbenchDbClient.textLayerStore.saveTextLayer(normalized);
+          await refreshTextLayers();
+          shell?.setStatus("已保存文字层到当前项目（将随项目与便携备份保存）。");
+          return { status: "ok", layer: saved };
+        }
+        if (action === "delete-text-layer") {
+          const deleted = await workbenchDbClient.textLayerStore.deleteTextLayer(payload?.layerId);
+          await refreshTextLayers();
+          shell?.setStatus("已删除文字层。");
+          return { status: "ok", ...deleted };
+        }
+        if (action === "export-text-composite") {
+          const baseItem = payload?.baseItem;
+          assertNotTextCompositeForAI(baseItem);
+          const out = await textLayerCompositeService.exportCompositeToGallery({
+            projectId: currentProject?.id || baseItem?.projectId || null,
+            baseItem,
+            layers: payload?.layers || [],
+            title: payload?.title
+          });
+          await studioController?.refresh({ view: "gallery", currentProjectId: router.getState().projectId }).catch(() => {});
+          await refreshTextLayers();
+          shell?.setStatus(`已按底图原分辨率 ${out.width} × ${out.height} 导出文字合成成品进画廊（文案组 ${out.copyGroupId}，旧版已保留）。`);
+          return { status: "ok", ...out };
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "文字层操作未完成。";
+        shell?.setStatus(msg);
+        return { status: "rejected", error: msg };
+      }
     }
     if ([
       "save-creation-recipe",
@@ -1302,6 +1421,10 @@ export function installWorkbench(windowObject = globalThis) {
         if (studioController) await studioController.refresh({ view, currentProjectId: router.getState().projectId });
         else shell.setStatus("创作工作台的本地存储或桌面导出服务尚未准备好。");
       }
+      if (view === "canvas") {
+        await studioController?.refresh({ view: "gallery", currentProjectId: router.getState().projectId }).catch(() => {});
+        await refreshTextLayers();
+      }
       const creativeData = view === "creative" || view === "workflows" ? await creativeStudioController?.refresh() : null;
       if (view === "workflows") await creativeFlowController?.refresh({ projectId: creativeData?.project?.id || null });
       await syncTaskSubscription();
@@ -1495,7 +1618,7 @@ export function installWorkbench(windowObject = globalThis) {
             const referenceAssetIds = item.sourceAssetId && referenceNodes.some((n) => n.assetId === item.sourceAssetId)
               ? [item.sourceAssetId]
               : [];
-            const created = await batchCreateService.createBatch({
+            const created = await batchCreateService.createBatch(stripTextLayersFromAiPayload({
               plan: {
                 mode: "prompt-matrix",
                 items: [{
@@ -1510,7 +1633,7 @@ export function installWorkbench(windowObject = globalThis) {
               sourceProjectId: sourceProject?.id || null,
               referenceNodes,
               operationKey: idempotencyKey
-            });
+            }));
             if (created.status === "creation-unknown") {
               return { status: "submission-unknown", projectId: created.projectId, error: "画布任务创建状态待确认，请人工核对。" };
             }
@@ -1619,6 +1742,15 @@ export function installWorkbench(windowObject = globalThis) {
         setStudioData: (data) => shell?.setStudioData(data),
         onStatus: (message) => shell?.setStatus(message)
       });
+      textLayerCompositeService = createTextLayerCompositeService({
+        store: workbenchDbClient.collectionStore,
+        canvasReader,
+        readOriginal: async (baseItem) => {
+          const out = await studioController.handleAction("load-gallery-original", { item: baseItem });
+          return out?.blob || out;
+        }
+      });
+      void refreshTextLayers().catch(() => {});
       try {
         const creative = workbenchDbClient.creative;
         const assetService = createCreativeAssetService({

@@ -39,7 +39,7 @@ function backupInput() {
     refinementJobs: [], refinementTiles: [], refinementAssets: [], compositionAttempts: [],
     creativeProjects: [], creativeVersions: [], creativeAssets: [], creativeAssetBlobs: [], flowDefinitions: [],
     creativeRuns: [], creativeOperations: [], reviewDecisions: [], deliverySets: [],
-    creationRecipes: [], recipeBatchRuns: [], recipeBatchItems: []
+    creationRecipes: [], recipeBatchRuns: [], recipeBatchItems: [], textLayers: []
   };
   return {
     coreSnapshot: {
@@ -107,7 +107,7 @@ function convertToV3Package(packageData) {
   manifest.portableSettings.featureSwitches = Object.fromEntries(legacyFeatures.map((name) => [name, manifest.portableSettings.featureSwitches[name]]));
   const omittedStores = ["refinementJobs", "refinementTiles", "refinementAssets", "compositionAttempts", "creativeProjects",
     "creativeVersions", "creativeAssets", "creativeAssetBlobs", "flowDefinitions", "creativeRuns", "creativeOperations", "reviewDecisions", "deliverySets",
-    "creationRecipes", "recipeBatchRuns", "recipeBatchItems"];
+    "creationRecipes", "recipeBatchRuns", "recipeBatchItems", "textLayers"];
   manifest.files = manifest.files.filter((file) => !omittedStores.includes(file.store));
   manifest.assets = manifest.assets.filter((asset) => !omittedStores.includes(asset.store));
   manifest.totalBytes = manifest.files.reduce((total, file) => total + file.size, 0);
@@ -119,7 +119,7 @@ function convertToV4Package(packageData) {
   const manifest = structuredClone(packageData.manifest);
   const studioStores = ["creativeProjects", "creativeVersions", "creativeAssets", "creativeAssetBlobs", "flowDefinitions",
     "creativeRuns", "creativeOperations", "reviewDecisions", "deliverySets",
-    "creationRecipes", "recipeBatchRuns", "recipeBatchItems"];
+    "creationRecipes", "recipeBatchRuns", "recipeBatchItems", "textLayers"];
   manifest.formatVersion = 1;
   manifest.databases.workbench.nativeVersion = 4;
   manifest.databases.workbench.stores = Object.fromEntries(Object.entries(manifest.databases.workbench.stores)
@@ -461,8 +461,8 @@ test("portable v6 restore writes refinement metadata and Blob, then leaves jobs 
   const result = await restore.coordinator.restoreBackup();
 
   assert.equal(result.status, "complete");
-  assert.equal(pack.manifest.databases.workbench.nativeVersion, 7);
-  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@7");
+  assert.equal(pack.manifest.databases.workbench.nativeVersion, 8);
+  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@8");
   assert.equal(workbench.records.refinementJobs[0].status, "paused");
   assert.equal(workbench.records.refinementJobs[0].restorePaused, true);
   assert.equal(workbench.records.refinementTiles[0].status, "paused");
@@ -484,7 +484,7 @@ test("portable format v1 workbench v4 backups still restore into the v6 target",
   const result = await restore.coordinator.restoreBackup();
 
   assert.equal(result.status, "complete");
-  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@7");
+  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@8");
   assert.equal(workbench.records.refinementJobs[0].status, "paused");
   assert.equal(workbench.records.refinementAssets[0].blob.size, input.workbenchRefinementAssets[0].size);
   assert.equal(restore.bridge.taskSubmissions.length, 0);
@@ -502,7 +502,7 @@ test("portable format v1 workbench v5 backups still restore into the v6 target",
   assert.equal(result.status, "complete");
   assert.equal(pack.manifest.formatVersion, 1);
   assert.equal(pack.manifest.databases.workbench.nativeVersion, 5);
-  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@7");
+  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@8");
   assert.equal(workbench.records.refinementAssets[0].blob.size, input.workbenchRefinementAssets[0].size);
 });
 
@@ -544,7 +544,7 @@ test("portable v2 restore verifies and writes creative asset Blobs separately fr
   const result = await restore.coordinator.restoreBackup();
 
   assert.equal(result.status, "complete");
-  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@7");
+  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@8");
   assert.equal(workbench.records.creativeProjects[0].id, "creative-project-1");
   assert.equal(workbench.records.creativeAssets[0].blobId, "creative-blob-1");
   assert.equal(workbench.records.creativeAssetBlobs[0].blob.size, 3);
@@ -956,7 +956,7 @@ test("portable v2 export snapshots refinement metadata without Blob fields and w
 
   const result = await coordinator.exportBackup();
 
-  assert.equal(result.manifest.databases.workbench.nativeVersion, 7);
+  assert.equal(result.manifest.databases.workbench.nativeVersion, 8);
   const assetFile = result.manifest.files.find((file) => file.store === "refinementAssets" && file.kind === "asset");
   assert.ok(assetFile);
   const records = JSON.parse(Buffer.from(bridge.written.get("workbench/records/refinementAssets.json")).toString("utf8"));
@@ -974,8 +974,8 @@ test("portable v2 export writes creativeAssetBlobs as separately hashed binary f
 
   const result = await coordinator.exportBackup();
 
-  assert.equal(result.manifest.formatVersion, 3);
-  assert.equal(result.manifest.databases.workbench.nativeVersion, 7);
+  assert.equal(result.manifest.formatVersion, 4);
+  assert.equal(result.manifest.databases.workbench.nativeVersion, 8);
   const assetFile = result.manifest.files.find((file) => file.store === "creativeAssetBlobs" && file.kind === "asset");
   assert.equal(assetFile.path, "workbench/creative-assets/00000001.blob");
   const records = JSON.parse(Buffer.from(bridge.written.get("workbench/records/creativeAssetBlobs.json")).toString("utf8"));

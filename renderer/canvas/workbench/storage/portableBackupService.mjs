@@ -153,8 +153,9 @@ async function decodeRestorePackage(manifest, recordBlobs) {
     : workbenchVersion < 6 ? [...LEGACY_WORKBENCH_STORES, ...WORKBENCH_STORES.filter((store) => [
       "refinementJobs", "refinementTiles", "refinementAssets", "compositionAttempts"
     ].includes(store))]
-      : workbenchVersion === 6 ? WORKBENCH_STORES.filter((store) => !["creationRecipes", "recipeBatchRuns", "recipeBatchItems"].includes(store))
-        : WORKBENCH_STORES;
+      : workbenchVersion === 6 ? WORKBENCH_STORES.filter((store) => !["creationRecipes", "recipeBatchRuns", "recipeBatchItems", "textLayers"].includes(store))
+        : workbenchVersion === 7 ? WORKBENCH_STORES.filter((store) => store !== "textLayers")
+          : WORKBENCH_STORES;
   const workbenchRecords = Object.fromEntries(WORKBENCH_STORES.map((store) => {
     const records = parsedRecords.get(`workbench/records/${store}.json`);
     if (!records && !sourceWorkbenchStores.includes(store)) return [store, []];
@@ -500,7 +501,7 @@ export function createPortableBackupService({
           storeCursor: null,
           assetCursor: null,
           owner: "local-canvas-profile",
-          restoreTarget: "gpt-node-canvas@20+huajing-workbench@7",
+          restoreTarget: "gpt-node-canvas@20+huajing-workbench@8",
           preservedStarterProject: target.preservedStarterProject,
           manifestSha256: source.manifestHash,
           featureSwitchesBefore: existingFeatureSwitches,

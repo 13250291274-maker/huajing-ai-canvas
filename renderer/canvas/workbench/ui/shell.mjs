@@ -6,6 +6,7 @@ import { createCreativeFlowPanel } from "./creativeFlowPanel.mjs";
 import { createRefinementPanel } from "./refinementPanel.mjs";
 import { createGalleryPanel } from "./galleryPanel.mjs";
 import { createRecipePanel } from "./recipePanel.mjs";
+import { createTextLayerPanel } from "./textLayerPanel.mjs";
 
 const BATCH_PREVIEW_PAGE_SIZE = 20;
 const RESULT_RECOVERY_REASONS = new Set(["image_download_failed", "result_delivery_pending", "result_capture_failed", "submission_unconfirmed"]);
@@ -235,6 +236,7 @@ export function createWorkbenchShell({
   const refinementPanel = createRefinementPanel({ document, onAction: onStudioAction, onStatus: setStatus });
   const galleryPanel = createGalleryPanel({ document, onAction: onStudioAction });
   const recipePanel = createRecipePanel({ document, onAction: onStudioAction });
+  const textLayerPanel = createTextLayerPanel({ document, onAction: onStudioAction });
 
   function normalizeUiPreferences(value = {}) {
     return {
@@ -492,6 +494,9 @@ export function createWorkbenchShell({
           ? "这里展示当前画布信息。返回画布后可继续编辑。"
           : "选择左侧画布，或新建一张画布。")
       );
+      const textLayerHost = createElement(document, "div", "wb-text-layer-host");
+      textLayerPanel.render(textLayerHost, { ...studioData, currentProjectId: currentProject?.id || null });
+      content.append(textLayerHost);
     } else if (state.view === "tasks" || state.view === "batches") {
       renderTaskControls(state);
       if (state.view === "batches") renderBatches(state);

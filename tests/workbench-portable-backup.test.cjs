@@ -150,11 +150,11 @@ test("schema v2 to v7 adds portable stores without changing existing workbench r
   const db = await createDb(fake);
   const database = fake.databases.get(DATABASE_NAME);
 
-  assert.equal(database.version, 7);
+  assert.equal(database.version, 8);
   assert.equal(database.objectStoreNames.contains("transferJournal"), true);
   for (const storeName of ["refinementJobs", "refinementTiles", "refinementAssets", "compositionAttempts", "creativeProjects",
     "creativeVersions", "creativeAssets", "creativeAssetBlobs", "flowDefinitions", "creativeRuns", "creativeOperations",
-    "reviewDecisions", "deliverySets", "creationRecipes", "recipeBatchRuns", "recipeBatchItems", "resultIndex", "thumbnailCache"]) {
+    "reviewDecisions", "deliverySets", "creationRecipes", "recipeBatchRuns", "recipeBatchItems", "textLayers", "resultIndex", "thumbnailCache"]) {
     assert.equal(database.objectStoreNames.contains(storeName), true);
   }
   assert.equal(database.stores.get("refinementJobs").indexes.has("updatedAt"), true);

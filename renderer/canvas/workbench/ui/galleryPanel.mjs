@@ -1,3 +1,5 @@
+import { isTextCompositeItem } from "../domain/textLayer.mjs";
+
 function createElement(document, tagName, className = "", text = undefined) {
   const element = document.createElement(tagName);
   if (className) element.className = className;
@@ -100,11 +102,22 @@ function itemParentLineage(item, data) {
   const tags = Array.isArray(item?.tags) ? item.tags.map((t) => String(t || "").trim()) : [];
   const sourceTag = tags.find((t) => t.startsWith("来源:"));
   const parentId = (typeof item?.parentResultId === "string" && item.parentResultId.trim())
+    || (typeof item?.parentFavoriteId === "string" && item.parentFavoriteId.trim())
     || (typeof item?.parentAssetId === "string" && item.parentAssetId.trim())
     || (sourceTag ? sourceTag.slice("来源:".length).trim() : "");
   if (!parentId) return "";
   const parentItem = galleryItems(data).find((entry) => entry?.resultId === parentId || entry?.id === parentId || entry?.assetId === parentId);
-  const parentLabel = parentItem ? itemTitle(parentItem) : parentId;
+  const parentLabel = parentItem ? itemTitle(parentItem) : String(item?.parentName || parentId);
+  if (isTextCompositeItem(item)) {
+    const copyTag = tags.find((t) => t.startsWith("文案组:"));
+    const copyGroupText = (typeof item?.copyGroupId === "string" && item.copyGroupId.trim())
+      || (copyTag ? copyTag.slice("文案组:".length).trim() : "");
+    const dims = itemDimensions(item);
+    const parts = [`文案合成自 ${parentLabel}`];
+    if (copyGroupText) parts.push(`文案组 ${copyGroupText}`);
+    if (dims) parts.push(dims);
+    return parts.join(" · ");
+  }
   const specTag = tags.find((t) => t.startsWith("裂变:"));
   const specText = specTag ? specTag.slice("裂变:".length).trim() : "";
   return specText ? `裂变自 ${parentLabel} (${specText})` : `裂变自 ${parentLabel}`;
@@ -385,71 +398,85 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     const open = createButton(document, "查看", "hj-gallery__button hj-gallery__button--quiet", { "data-gallery-open": id });
     open.addEventListener("click", () => openItem(item, visibleItems()));
     controls.append(open);
-    const sendRef = createButton(document, "作为参考图", "hj-gallery__button hj-gallery__button--primary", { "data-action": "send-gallery-to-canvas" });
-    sendRef.addEventListener("click", async () => {
-      sendRef.disabled = true;
-      sendRef.setAttribute("data-state", "loading");
-      try {
-        requireActionSuccess(await send("send-gallery-to-canvas", { items: [item] }));
-        sendRef.setAttribute("data-state", "complete");
-      } catch {
-        sendRef.setAttribute("data-state", "error");
-      } finally {
-        sendRef.disabled = false;
-      }
-    });
-    controls.append(sendRef);
-    if (item.origin === "project-result") {
-      const save = createButton(document, "收藏", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "favorite-gallery-item" });
-      save.addEventListener("click", async () => {
-        save.disabled = true;
-        save.setAttribute("data-state", "loading");
-        try {
-          requireActionSuccess(await send("favorite-result", { projectId: item.projectId, resultId: item.resultId }));
-          save.setAttribute("data-state", "complete");
-        } catch {
-          save.setAttribute("data-state", "error");
-          save.disabled = false;
-        }
-      });
-      controls.append(save);
-      const refine = createButton(document, "作为精修原图", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "refine-gallery-item" });
-      refine.addEventListener("click", async () => {
-        refine.disabled = true;
-        refine.setAttribute("data-state", "loading");
-        try {
-          const saved = requireActionSuccess(await send("favorite-result", { projectId: item.projectId, resultId: item.resultId }));
-          const favoriteId = saved?.favorite?.id || saved?.id || saved?.favoriteId;
-          if (!favoriteId) throw new Error("收藏原图未返回编号。");
-          requireActionSuccess(await send("refinement-favorite-source", { favoriteId }));
-          refine.setAttribute("data-state", "complete");
-        } catch {
-          refine.setAttribute("data-state", "error");
-          refine.disabled = false;
-        }
-      });
-      controls.append(refine);
+    const isTextComposite = isTextCompositeItem(item);
+    if (isTextComposite) {
+      const badge = createElement(document, "span", "hj-gallery__meta", "文字合成成品（仅交付，不回喂 AI）");
+      badge.setAttribute("data-text-composite-badge", "true");
+      controls.append(badge);
     } else {
-      const refine = createButton(document, "作为精修原图", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "refine-favorite-item" });
-      refine.addEventListener("click", async () => {
-        refine.disabled = true;
-        refine.setAttribute("data-state", "loading");
+      const sendRef = createButton(document, "作为参考图", "hj-gallery__button hj-gallery__button--primary", { "data-action": "send-gallery-to-canvas" });
+      sendRef.addEventListener("click", async () => {
+        sendRef.disabled = true;
+        sendRef.setAttribute("data-state", "loading");
         try {
-          requireActionSuccess(await send("refinement-favorite-source", { favoriteId: item.id }));
-          refine.setAttribute("data-state", "complete");
+          requireActionSuccess(await send("send-gallery-to-canvas", { items: [item] }));
+          sendRef.setAttribute("data-state", "complete");
         } catch {
-          refine.disabled = false;
-          refine.setAttribute("data-state", "error");
+          sendRef.setAttribute("data-state", "error");
+        } finally {
+          sendRef.disabled = false;
         }
       });
-      controls.append(refine);
-    }
-    if (isSelectable(item) && data.sizeFissionEnabled !== false) {
-      const fissionBtn = createButton(document, "尺寸裂变", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "open-size-fission" });
-      fissionBtn.addEventListener("click", () => {
-        void send("open-size-fission", { item });
-      });
-      controls.append(fissionBtn);
+      controls.append(sendRef);
+      if (item.origin === "project-result") {
+        const save = createButton(document, "收藏", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "favorite-gallery-item" });
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          save.setAttribute("data-state", "loading");
+          try {
+            requireActionSuccess(await send("favorite-result", { projectId: item.projectId, resultId: item.resultId }));
+            save.setAttribute("data-state", "complete");
+          } catch {
+            save.setAttribute("data-state", "error");
+            save.disabled = false;
+          }
+        });
+        controls.append(save);
+        const refine = createButton(document, "作为精修原图", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "refine-gallery-item" });
+        refine.addEventListener("click", async () => {
+          refine.disabled = true;
+          refine.setAttribute("data-state", "loading");
+          try {
+            const saved = requireActionSuccess(await send("favorite-result", { projectId: item.projectId, resultId: item.resultId }));
+            const favoriteId = saved?.favorite?.id || saved?.id || saved?.favoriteId;
+            if (!favoriteId) throw new Error("收藏原图未返回编号。");
+            requireActionSuccess(await send("refinement-favorite-source", { favoriteId }));
+            refine.setAttribute("data-state", "complete");
+          } catch {
+            refine.setAttribute("data-state", "error");
+            refine.disabled = false;
+          }
+        });
+        controls.append(refine);
+      } else {
+        const refine = createButton(document, "作为精修原图", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "refine-favorite-item" });
+        refine.addEventListener("click", async () => {
+          refine.disabled = true;
+          refine.setAttribute("data-state", "loading");
+          try {
+            requireActionSuccess(await send("refinement-favorite-source", { favoriteId: item.id }));
+            refine.setAttribute("data-state", "complete");
+          } catch {
+            refine.disabled = false;
+            refine.setAttribute("data-state", "error");
+          }
+        });
+        controls.append(refine);
+      }
+      if (isSelectable(item) && data.sizeFissionEnabled !== false) {
+        const fissionBtn = createButton(document, "尺寸裂变", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "open-size-fission" });
+        fissionBtn.addEventListener("click", () => {
+          void send("open-size-fission", { item });
+        });
+        controls.append(fissionBtn);
+      }
+      if (isSelectable(item) && data.textLayersEnabled !== false) {
+        const textLayerBtn = createButton(document, "添加文字层", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "open-text-layer-editor" });
+        textLayerBtn.addEventListener("click", () => {
+          void send("open-text-layer-editor", { item });
+        });
+        controls.append(textLayerBtn);
+      }
     }
     card.append(controls);
     return card;

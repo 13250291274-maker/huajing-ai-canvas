@@ -1,5 +1,5 @@
 const FORMAT = "huajing-workbench-backup";
-const FORMAT_VERSION = 3;
+const FORMAT_VERSION = 4;
 const CORE_STORES = Object.freeze(["projects", "assets", "runs", "libraryItems", "settings"]);
 const LEGACY_WORKBENCH_STORES = Object.freeze([
   "batches", "batchItems", "commandJournal", "workflowTemplates", "workflowTemplateRevisions", "workflowRuns",
@@ -11,7 +11,8 @@ const STUDIO_STORES = Object.freeze([
   "creativeRuns", "creativeOperations", "reviewDecisions", "deliverySets"
 ]);
 const RECIPE_STORES = Object.freeze(["creationRecipes", "recipeBatchRuns", "recipeBatchItems"]);
-const WORKBENCH_STORES = Object.freeze([...LEGACY_WORKBENCH_STORES, ...REFINEMENT_STORES, ...STUDIO_STORES, ...RECIPE_STORES]);
+const TEXT_LAYER_STORES = Object.freeze(["textLayers"]);
+const WORKBENCH_STORES = Object.freeze([...LEGACY_WORKBENCH_STORES, ...REFINEMENT_STORES, ...STUDIO_STORES, ...RECIPE_STORES, ...TEXT_LAYER_STORES]);
 const LEGACY_FEATURE_NAMES = Object.freeze(["workbench", "batchPlanner", "workflowRunner", "assetLibrary", "newExporter"]);
 const FEATURE_NAMES = Object.freeze([...LEGACY_FEATURE_NAMES, "refinementRunner", "compositionEngine"]);
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -113,7 +114,7 @@ function assertUniqueRecords(records, field, label) {
 function assertPortableWorkbenchReferences(workbenchRecords, coreRecordFiles) {
   if (!workbenchRecords || !isPlainRecord(workbenchRecords)) throw new TypeError("工作台备份资料无效。");
   for (const storeName of WORKBENCH_STORES) {
-    if (RECIPE_STORES.includes(storeName) && workbenchRecords[storeName] === undefined) continue;
+    if ((RECIPE_STORES.includes(storeName) || TEXT_LAYER_STORES.includes(storeName)) && workbenchRecords[storeName] === undefined) continue;
     if (!Array.isArray(workbenchRecords[storeName])) throw new TypeError(`工作台 ${storeName} 数据缺失。`);
     workbenchRecords[storeName].forEach((record) => assertJsonValue(record, `workbench/${storeName}`));
   }
@@ -169,8 +170,12 @@ function assertPortableWorkbenchReferences(workbenchRecords, coreRecordFiles) {
     if (typeof batch.projectId === "string" && !projects.has(batch.projectId)) throw new TypeError("批次引用了不存在的核心画布。引用错误。");
     if (typeof batch.sourceProjectId === "string" && !projects.has(batch.sourceProjectId)) throw new TypeError("批次来源引用了不存在的核心画布。引用错误。");
   }
+  const favoriteBlobIds = new Set(workbenchRecords.savedFavoriteBlobs.map((blob) => blob?.id).filter((id) => typeof id === "string"));
   for (const favorite of workbenchRecords.savedFavorites) {
-    if (typeof favorite.assetId === "string" && !coreAssets.has(favorite.assetId)) throw new TypeError("收藏素材引用了不存在的核心图片。引用错误。");
+    const isStandaloneComposite = favorite.kind === "text-composite" && favorite.assetId === favorite.id && favoriteBlobIds.has(favorite.id);
+    if (!isStandaloneComposite && typeof favorite.assetId === "string" && !coreAssets.has(favorite.assetId)) {
+      throw new TypeError("收藏素材引用了不存在的核心图片。引用错误。");
+    }
   }
   for (const blob of workbenchRecords.savedFavoriteBlobs) {
     if (!favorites.has(blob.id)) throw new TypeError("收藏原图引用了不存在的收藏资料。引用错误。");
@@ -219,7 +224,8 @@ async function buildPortableBackupPackage({
   if (!workbenchRecords || LEGACY_WORKBENCH_STORES.some((name) => !Array.isArray(workbenchRecords[name]))
     || REFINEMENT_STORES.some((name) => workbenchRecords[name] !== undefined && !Array.isArray(workbenchRecords[name]))
     || STUDIO_STORES.some((name) => !Array.isArray(workbenchRecords[name]))
-    || RECIPE_STORES.some((name) => workbenchRecords[name] !== undefined && !Array.isArray(workbenchRecords[name]))) {
+    || RECIPE_STORES.some((name) => workbenchRecords[name] !== undefined && !Array.isArray(workbenchRecords[name]))
+    || TEXT_LAYER_STORES.some((name) => workbenchRecords[name] !== undefined && !Array.isArray(workbenchRecords[name]))) {
     throw new TypeError("工作台备份快照数据表无效。");
   }
   const normalizedWorkbench = Object.fromEntries(WORKBENCH_STORES.map((name) => [name, structuredClone(workbenchRecords[name] || [])]));
@@ -362,7 +368,7 @@ async function buildPortableBackupPackage({
     createdAt,
     databases: {
       core: { name: "gpt-node-canvas", nativeVersion: 20, stores: coreCounts },
-      workbench: { name: "huajing-workbench", nativeVersion: 7, stores: workbenchCounts }
+      workbench: { name: "huajing-workbench", nativeVersion: 8, stores: workbenchCounts }
     },
     files: files.map(({ path, kind, database, store, recordCount, assetId, mimeType, size, sha256 }) => ({
       path, kind, database, store,
@@ -383,7 +389,7 @@ async function buildPortableBackupPackage({
 
 function validatePortableBackupManifest(manifest) {
   exactKeys(manifest, ["format", "formatVersion", "createdAt", "databases", "files", "assets", "omittedSettings", "portableSettings", "totalBytes"], "备份清单");
-  if (manifest.format !== FORMAT || ![1, 2, 3].includes(manifest.formatVersion) || typeof manifest.createdAt !== "string"
+  if (!isPlainRecord(manifest) || manifest.format !== FORMAT || ![1, 2, 3, 4].includes(manifest.formatVersion) || typeof manifest.createdAt !== "string"
     || Number.isNaN(Date.parse(manifest.createdAt)) || !Number.isSafeInteger(manifest.totalBytes) || manifest.totalBytes < 0) {
     throw new TypeError("备份格式版本或总大小无效。");
   }
@@ -394,13 +400,15 @@ function validatePortableBackupManifest(manifest) {
   const stores = workbenchVersion === 3 ? LEGACY_WORKBENCH_STORES
     : workbenchVersion < 6 ? [...LEGACY_WORKBENCH_STORES, ...REFINEMENT_STORES]
       : workbenchVersion === 6 ? [...LEGACY_WORKBENCH_STORES, ...REFINEMENT_STORES, ...STUDIO_STORES]
-        : WORKBENCH_STORES;
+        : workbenchVersion === 7 ? [...LEGACY_WORKBENCH_STORES, ...REFINEMENT_STORES, ...STUDIO_STORES, ...RECIPE_STORES]
+          : WORKBENCH_STORES;
   const features = workbenchVersion === 3 ? LEGACY_FEATURE_NAMES : FEATURE_NAMES;
   if (manifest.databases.core.name !== "gpt-node-canvas" || manifest.databases.core.nativeVersion !== 20
     || manifest.databases.workbench.name !== "huajing-workbench"
     || !(manifest.formatVersion === 1 && [3, 4, 5].includes(workbenchVersion)
       || manifest.formatVersion === 2 && workbenchVersion === 6
-      || manifest.formatVersion === 3 && workbenchVersion === 7)) {
+      || manifest.formatVersion === 3 && workbenchVersion === 7
+      || manifest.formatVersion === 4 && workbenchVersion === 8)) {
     throw new TypeError("备份数据库版本不受支持。");
   }
   exactKeys(manifest.databases.core.stores, CORE_STORES, "核心数据表计数");

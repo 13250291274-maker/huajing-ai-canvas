@@ -2,13 +2,13 @@ import { createWorkflowTemplate } from "../domain/workflowTemplate.mjs";
 import { assertThumbnailSize, classifyMediaType, filterAssetMetadata, MAX_THUMBNAIL_CACHE_BYTES, normalizeTags, readBlobFingerprint, thumbnailCacheKey } from "../domain/assetCatalog.mjs";
 
 const DATABASE_NAME = "huajing-workbench";
-const DATABASE_VERSION = 7;
+const DATABASE_VERSION = 8;
 const PORTABLE_DATA_STORES = Object.freeze([
   "batches", "batchItems", "commandJournal", "workflowTemplates", "workflowTemplateRevisions", "workflowRuns",
   "savedFavorites", "savedFavoriteBlobs", "collections", "collectionFavorites", "resultTags", "favoriteUses",
   "refinementJobs", "refinementTiles", "refinementAssets", "compositionAttempts", "creativeProjects", "creativeVersions",
   "creativeAssets", "creativeAssetBlobs", "flowDefinitions", "creativeRuns", "creativeOperations", "reviewDecisions", "deliverySets",
-  "creationRecipes", "recipeBatchRuns", "recipeBatchItems"
+  "creationRecipes", "recipeBatchRuns", "recipeBatchItems", "textLayers"
 ]);
 const PORTABLE_RESTORE_ORIGIN = "huajing-workbench-backup/v1";
 const MAX_ASSET_RPC_BYTES = 64 * 1024 * 1024;
@@ -129,6 +129,9 @@ function openDatabase(indexedDB, lifecycle) {
       ]);
       ensureObjectStore(database, "recipeBatchItems", { keyPath: "key" }, [
         ["byBatchRunId", "batchRunId"], ["byBatchStatus", ["batchRunId", "stage"]]
+      ]);
+      ensureObjectStore(database, "textLayers", { keyPath: "layerId" }, [
+        ["byProjectId", "projectId"], ["byTargetKey", "targetKey"], ["updatedAt", "updatedAt"]
       ]);
       ensureObjectStore(database, "resultIndex", { keyPath: "resultId" }, [
         ["byProjectId", "projectId"], ["updatedAt", "updatedAt"]
@@ -2697,6 +2700,54 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
     });
   }
 
+  function saveTextLayer(layer) {
+    if (!layer || typeof layer.layerId !== "string" || !layer.layerId.trim()) throw new TypeError("文字层编号无效。");
+    return runTransaction(databasePromise, ["textLayers"], "readwrite", (transaction, abort) => {
+      const store = transaction.objectStore("textLayers");
+      const getReq = store.get(layer.layerId);
+      let saved;
+      getReq.onsuccess = () => {
+        const existing = getReq.result;
+        saved = structuredClone({
+          ...layer,
+          createdAt: existing?.createdAt ?? layer.createdAt ?? Date.now(),
+          updatedAt: Date.now()
+        });
+        store.put(saved);
+      };
+      getReq.onerror = () => abort(getReq.error);
+      return () => saved;
+    });
+  }
+
+  function getTextLayer(layerId) {
+    return runTransaction(databasePromise, ["textLayers"], "readonly", (transaction) => requestResult(transaction.objectStore("textLayers").get(layerId)));
+  }
+
+  function listTextLayers() {
+    return runTransaction(databasePromise, ["textLayers"], "readonly", (transaction) => new Promise((resolve, reject) => {
+      const req = transaction.objectStore("textLayers").getAll();
+      req.onsuccess = () => resolve((req.result || []).sort((a, b) => Number(a.zIndex || 0) - Number(b.zIndex || 0) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0)));
+      req.onerror = () => reject(req.error);
+    }));
+  }
+
+  function listTextLayersByProject(projectId) {
+    return runTransaction(databasePromise, ["textLayers"], "readonly", (transaction) => new Promise((resolve, reject) => {
+      const store = transaction.objectStore("textLayers");
+      const req = store.index("byProjectId").getAll(projectId);
+      req.onsuccess = () => resolve((req.result || []).sort((a, b) => Number(a.zIndex || 0) - Number(b.zIndex || 0) || Number(b.updatedAt || 0) - Number(a.updatedAt || 0)));
+      req.onerror = () => reject(req.error);
+    }));
+  }
+
+  function deleteTextLayer(layerId) {
+    return runTransaction(databasePromise, ["textLayers"], "readwrite", (transaction) => {
+      transaction.objectStore("textLayers").delete(layerId);
+      return () => ({ deleted: true, layerId });
+    });
+  }
+
   function createRecipeBatchRun(batchRun, items = []) {
     if (!batchRun || typeof batchRun.batchRunId !== "string" || !batchRun.batchRunId.trim()) throw new TypeError("配方批次编号无效。");
     return runTransaction(databasePromise, ["recipeBatchRuns", "recipeBatchItems"], "readwrite", (transaction) => {
@@ -2959,6 +3010,11 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
     updateRecipeBatchRun,
     listRecipeBatchItems,
     updateRecipeBatchItem,
+    saveTextLayer,
+    getTextLayer,
+    listTextLayers,
+    listTextLayersByProject,
+    deleteTextLayer,
     listCleanupInventory,
     deleteUnselectedRefinementAssets,
     clearThumbnailCache,
@@ -3468,6 +3524,16 @@ async function dispatchStudioOperation(getWorkbenchDb, request) {
       return getWorkbenchDb().listRecipeBatchItems(assertRpcId(request.batchRunId, "配方批次"));
     case "updateRecipeBatchItem":
       return getWorkbenchDb().updateRecipeBatchItem(assertRpcId(request.batchRunId, "配方批次"), assertRpcId(request.itemId, "配方商品"), request.patch);
+    case "saveTextLayer":
+      return getWorkbenchDb().saveTextLayer(request.layer);
+    case "getTextLayer":
+      return getWorkbenchDb().getTextLayer(assertRpcId(request.layerId, "文字层"));
+    case "listTextLayers":
+      return getWorkbenchDb().listTextLayers();
+    case "listTextLayersByProject":
+      return getWorkbenchDb().listTextLayersByProject(assertRpcId(request.projectId, "画布项目"));
+    case "deleteTextLayer":
+      return getWorkbenchDb().deleteTextLayer(assertRpcId(request.layerId, "文字层"));
     case "listCleanupInventory":
       return getWorkbenchDb().listCleanupInventory();
     case "deleteUnselectedRefinementAssets":
@@ -4817,6 +4883,14 @@ export function createWorkbenchDbClient({ sendMessage } = {}) {
     }
   });
 
+  const textLayerStore = Object.freeze({
+    saveTextLayer(layer) { return studio("saveTextLayer", { layer }); },
+    getTextLayer(layerId) { return studio("getTextLayer", { layerId: assertRpcId(layerId, "文字层") }); },
+    listTextLayers: () => studio("listTextLayers"),
+    listTextLayersByProject(projectId) { return studio("listTextLayersByProject", { projectId: assertRpcId(projectId, "画布项目") }); },
+    deleteTextLayer(layerId) { return studio("deleteTextLayer", { layerId: assertRpcId(layerId, "文字层") }); }
+  });
+
   const maintenanceStore = Object.freeze({
     listCleanupInventory: () => studio("listCleanupInventory"),
     deleteUnselectedRefinementAssets: (assetIds) => studio("deleteUnselectedRefinementAssets", { assetIds }),
@@ -4832,6 +4906,7 @@ export function createWorkbenchDbClient({ sendMessage } = {}) {
     thumbnailStore,
     creative,
     recipeStore,
+    textLayerStore,
     maintenanceStore,
     listCleanupInventory: maintenanceStore.listCleanupInventory,
     deleteUnselectedRefinementAssets: maintenanceStore.deleteUnselectedRefinementAssets,

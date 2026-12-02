@@ -252,7 +252,7 @@ test("v3 database upgrades incrementally to v6 and keeps all old stores and reco
 
   assert.equal((await db.getBatch("old-batch")).batchId, "old-batch");
   const database = fake.databases.get("huajing-workbench");
-  assert.equal(database.version, 7);
+  assert.equal(database.version, 8);
   assert.deepEqual([...database.stores.keys()].slice(0, 13), [
     "batches", "batchItems", "commandJournal", "workflowTemplates", "workflowTemplateRevisions",
     "workflowRuns", "savedFavorites", "savedFavoriteBlobs", "collections", "collectionFavorites",

@@ -349,7 +349,7 @@ test("workbench database opens schema v7 with creative asset blob and recipe loo
 
   assert.deepEqual(await db.listBatches(), []);
   const database = fake.databases.get("huajing-workbench");
-  assert.equal(database.version, 7);
+  assert.equal(database.version, 8);
   const stores = [...database.stores].map(([name, store]) => [name, store.keyPath, [...store.indexes].map(([indexName, index]) => [indexName, index.keyPath])]);
   assert.deepEqual(stores.filter(([name]) => ["batches", "batchItems", "commandJournal"].includes(name)), [
     ["batches", "batchId", [["updatedAt", "updatedAt"], ["projectId", "projectId"]]],
@@ -391,7 +391,7 @@ test("schema v5 to v6 adds creative stores without reading or rewriting existing
 
   const { db } = await createDb(fake);
 
-  assert.equal(database.version, 7);
+  assert.equal(database.version, 8);
   assert.deepEqual(database.stores.get("savedFavoriteBlobs").records.get(favoriteBlob.id), favoriteBlob);
   assert.deepEqual(database.stores.get("refinementAssets").records.get(refinementBlob.assetId), refinementBlob);
   assert.equal(database.getAllCounts.size, 0);
@@ -411,7 +411,7 @@ test("v4 refinement job migration adds the timestamp index and backfills legacy 
   fake.databases.set("huajing-workbench", database);
   const { db } = await createDb(fake);
 
-  assert.equal(database.version, 7);
+  assert.equal(database.version, 8);
   assert.equal((await db.getRefinementJob("job-missing-time")).updatedAt, 12);
   assert.equal((await db.getRefinementJob("job-keeps-time")).updatedAt, 25);
   assert.deepEqual(await db.listRefinementJobsPage({ limit: 5 }), {
@@ -592,7 +592,7 @@ test("blocked upgrades report feedback and reject pending database work instead 
   assert.match(outcome.error.message, /升级被其他窗口阻止/);
   assert.equal(events[0]?.type, "blocked");
   assert.equal(events[0]?.oldVersion, 5);
-  assert.equal(events[0]?.newVersion, 7);
+  assert.equal(events[0]?.newVersion, 8);
   assert.equal(lateDatabase.closed, true, "a connection that opens after blocked feedback must close immediately");
 });
 

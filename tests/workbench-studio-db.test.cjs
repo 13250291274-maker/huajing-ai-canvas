@@ -300,7 +300,7 @@ test("schema v1 to v6 preserves existing batches, items, and journal records", a
   assert.deepEqual(await db.listBatchMetadata(), [
     { batchId: "batch-existing", projectId: "project-1", taskIds: ["task-1"] }
   ]);
-  assert.equal(fake.databases.get(DATABASE_NAME).version, 7);
+  assert.equal(fake.databases.get(DATABASE_NAME).version, 8);
   assert.ok(fake.databases.get(DATABASE_NAME).objectStoreNames.contains("workflowTemplates"));
   assert.ok(fake.databases.get(DATABASE_NAME).objectStoreNames.contains("transferJournal"));
   await db.close();

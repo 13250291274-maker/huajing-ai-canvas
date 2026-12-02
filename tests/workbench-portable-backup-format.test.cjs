@@ -129,9 +129,9 @@ test("portable package keeps JSON and binary files separate and records counts, 
   const result = await format.buildPortableBackupPackage({ ...input, digestBlob: digest });
 
   assert.equal(result.manifest.format, "huajing-workbench-backup");
-  assert.equal(result.manifest.formatVersion, 3);
+  assert.equal(result.manifest.formatVersion, 4);
   assert.equal(result.manifest.databases.core.nativeVersion, 20);
-  assert.equal(result.manifest.databases.workbench.nativeVersion, 7);
+  assert.equal(result.manifest.databases.workbench.nativeVersion, 8);
   assert.equal(result.manifest.databases.workbench.stores.savedFavoriteBlobs, 1);
   assert.ok(result.files.some((file) => file.path === "core/assets/00000001.blob" && file.kind === "asset"));
   assert.ok(result.files.some((file) => file.path === "workbench/assets/00000001.blob" && file.kind === "asset"));
@@ -165,8 +165,8 @@ test("portable v6 package stores refinement metadata separately from independent
     ...input, workbenchRefinementAssets: [{ ...metadata, blob }], digestBlob: digest
   });
 
-  assert.equal(result.manifest.formatVersion, 3);
-  assert.equal(result.manifest.databases.workbench.nativeVersion, 7);
+  assert.equal(result.manifest.formatVersion, 4);
+  assert.equal(result.manifest.databases.workbench.nativeVersion, 8);
   assert.equal(result.manifest.databases.workbench.stores.refinementJobs, 1);
   assert.equal(result.manifest.databases.workbench.stores.refinementTiles, 1);
   assert.equal(result.manifest.databases.workbench.stores.compositionAttempts, 1);
@@ -185,8 +185,8 @@ test("portable v6 package stores refinement metadata separately from independent
 test("portable format v2 retains strict format v1 reads for workbench v3, v4, and v5 packages", async () => {
   const format = await loadFormat();
   const { manifest } = await format.buildPortableBackupPackage({ ...fixture(), digestBlob: digest });
-  assert.equal(manifest.formatVersion, 3);
-  assert.equal(manifest.databases.workbench.nativeVersion, 7);
+  assert.equal(manifest.formatVersion, 4);
+  assert.equal(manifest.databases.workbench.nativeVersion, 8);
   const legacyStores = [
     "batches", "batchItems", "commandJournal", "workflowTemplates", "workflowTemplateRevisions", "workflowRuns",
     "savedFavorites", "savedFavoriteBlobs", "collections", "collectionFavorites", "resultTags", "favoriteUses"
