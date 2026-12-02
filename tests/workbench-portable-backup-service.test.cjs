@@ -137,6 +137,18 @@ function convertToV5Package(packageData) {
   return packageV4;
 }
 
+function convertToV7Package(packageData) {
+  const manifest = structuredClone(packageData.manifest);
+  manifest.formatVersion = 3;
+  manifest.databases.workbench.nativeVersion = 7;
+  delete manifest.databases.workbench.stores.textLayers;
+  manifest.files = manifest.files.filter((file) => file.store !== "textLayers");
+  manifest.assets = manifest.assets.filter((asset) => asset.store !== "textLayers");
+  manifest.totalBytes = manifest.files.reduce((total, file) => total + file.size, 0);
+  const paths = new Set(manifest.files.map((file) => file.path));
+  return { manifest, files: packageData.files.filter((file) => paths.has(file.path)) };
+}
+
 async function buildPackageFromInput(format, input) {
   input.coreSnapshot.assets[0].sha256 = await digest(input.coreSnapshot.assets[0].blob);
   if (input.workbenchRefinementAssets?.length) {
@@ -551,6 +563,33 @@ test("portable v2 restore verifies and writes creative asset Blobs separately fr
   assert.equal(workbench.records.creativeAssetBlobs[0].blob.type, "image/png");
   assert.equal(workbench.records.creativeAssetBlobs[0].blobRef, undefined);
   assert.equal(await digest(workbench.records.creativeAssetBlobs[0].blob), input.stores.creativeAssetBlobs[0].sha256);
+  assert.equal(restore.bridge.taskSubmissions.length, 0);
+});
+
+test("portable format v3 workbench v7 backups still restore into the v8 target", async () => {
+  const { service, format } = await loadModules();
+  const input = addCreativeAssetFixture(backupInput());
+  input.stores.creationRecipes = [{
+    recipeId: "recipe-v7-restore",
+    name: "旧版配方",
+    category: "通用",
+    generation: { promptTemplate: "纯净背景产品主图" },
+    createdAt: 1,
+    updatedAt: 1
+  }];
+  const pack = convertToV7Package(await buildPackageFromInput(format, input));
+  const workbench = createFakeWorkbenchDb(Object.fromEntries(Object.entries(input.stores).map(([name]) => [name, []])));
+  const restore = makeRestoreCoordinator({ service, pack, workbench, uuid: "restore-v7-test" });
+
+  const result = await restore.coordinator.restoreBackup();
+
+  assert.equal(result.status, "complete");
+  assert.equal(pack.manifest.formatVersion, 3);
+  assert.equal(pack.manifest.databases.workbench.nativeVersion, 7);
+  assert.equal(workbench.transfer.restoreTarget, "gpt-node-canvas@20+huajing-workbench@8");
+  assert.deepEqual(workbench.records.textLayers, []);
+  assert.equal(workbench.records.creationRecipes[0].recipeId, "recipe-v7-restore");
+  assert.equal(workbench.records.creativeProjects[0].id, "creative-project-1");
   assert.equal(restore.bridge.taskSubmissions.length, 0);
 });
 
