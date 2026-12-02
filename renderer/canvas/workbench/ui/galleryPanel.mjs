@@ -1,4 +1,5 @@
 import { isTextCompositeItem } from "../domain/textLayer.mjs";
+import { parsePaletteFromItem } from "../domain/brandPalette.mjs";
 
 function createElement(document, tagName, className = "", text = undefined) {
   const element = document.createElement(tagName);
@@ -656,6 +657,37 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       const details = createElement(document, "details", "hj-gallery__prompt-details");
       appendPrompt(details, item);
       entry.append(details);
+      const paletteSection = createElement(document, "div", "hj-gallery__palette");
+      paletteSection.setAttribute("data-gallery-palette", "");
+      const paletteColors = parsePaletteFromItem(item, data);
+      if (paletteColors.length > 0) {
+        paletteSection.append(createElement(document, "p", "hj-gallery__meta", "生成色板（仅供人工比对）："));
+        const swatchRow = createElement(document, "div", "hj-gallery__palette-swatches");
+        for (const hex of paletteColors) {
+          const chip = createElement(document, "span", "hj-gallery__palette-chip");
+          chip.setAttribute("data-gallery-palette-swatch", hex);
+          const colorBox = createElement(document, "span", "hj-gallery__palette-color", " ");
+          if (colorBox.style) {
+            colorBox.style.display = "inline-block";
+            colorBox.style.width = "14px";
+            colorBox.style.height = "14px";
+            colorBox.style.backgroundColor = hex;
+            colorBox.style.marginRight = "4px";
+          }
+          const copyBtn = createButton(document, hex, "hj-gallery__button hj-gallery__button--quiet hj-gallery__button--compact", { "data-gallery-palette-copy": hex });
+          copyBtn.addEventListener("click", () => {
+            try { void globalThis.navigator?.clipboard?.writeText?.(hex); } catch {}
+          });
+          chip.append(colorBox, copyBtn);
+          swatchRow.append(chip);
+        }
+        paletteSection.append(swatchRow);
+      } else {
+        const emptyPalette = createElement(document, "p", "hj-gallery__meta", "生成色板：无");
+        emptyPalette.setAttribute("data-gallery-palette-empty", "true");
+        paletteSection.append(emptyPalette);
+      }
+      entry.append(paletteSection);
       content.append(entry);
       slots.push(slot);
     }

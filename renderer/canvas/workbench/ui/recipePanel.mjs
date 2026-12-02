@@ -3,8 +3,18 @@ import {
   PROMPT_VARIABLE_SLOTS,
   createBuiltinSampleRecipes,
   extractPromptVariables,
+  renderFinalRecipePrompt,
   renderRecipePrompt
 } from "../domain/creationRecipe.mjs";
+import {
+  BRAND_PALETTE_TOGGLE_STORAGE_KEY,
+  DEFAULT_PALETTE_COLORS,
+  MAX_PALETTE_COLORS,
+  MIN_PALETTE_COLORS,
+  extractPaletteFromBlob,
+  normalizeBrandPalette,
+  normalizeHexColor
+} from "../domain/brandPalette.mjs";
 import { summarizeRecipeBatch } from "../services/recipeBatchService.mjs";
 import { FISSION_PRESETS, planSizeFission } from "../domain/sizeFissionPlanner.mjs";
 
@@ -56,12 +66,14 @@ function writeBooleanPreference(storage, key, value) {
 export function createRecipePanel({
   document = globalThis.document,
   storage = globalThis.localStorage,
-  onAction = () => {}
+  onAction = () => {},
+  extractPalette = extractPaletteFromBlob
 } = {}) {
   const builtinSamples = createBuiltinSampleRecipes();
   const draft = {
     enhancedMode: readBooleanPreference(storage, ENHANCED_STORAGE_KEY, true),
     sizeFissionEnabled: readBooleanPreference(storage, SIZE_FISSION_STORAGE_KEY, true),
+    brandPaletteEnabled: readBooleanPreference(storage, BRAND_PALETTE_TOGGLE_STORAGE_KEY, true),
     editingRecipeId: null,
     selectedRecipeId: null,
     categoryFilter: "全部",
@@ -91,7 +103,13 @@ export function createRecipePanel({
     fissionCustomHeight: "",
     fissionFillMode: "",
     fissionAllowScaleDown: true,
-    fissionSafeZone: { x: 15, y: 15, width: 70, height: 70 }
+    fissionSafeZone: { x: 15, y: 15, width: 70, height: 70 },
+    paletteConstraintEnabled: false,
+    paletteColors: [],
+    paletteSourceName: "",
+    paletteColorCount: String(DEFAULT_PALETTE_COLORS),
+    paletteFile: null,
+    paletteStatus: ""
   };
 
   function loadRecipeIntoForm(recipe) {
@@ -114,6 +132,11 @@ export function createRecipePanel({
     draft.compositionMode = recipe.composition?.mode || recipe.refinement?.compositionMode || "strict";
     draft.compositionFeather = String(recipe.composition?.featherWidth ?? recipe.refinement?.featherWidth ?? 0);
     draft.compositionOpacity = String(recipe.composition?.blendOpacity ?? 1);
+    const bp = normalizeBrandPalette(recipe.brandPalette);
+    draft.paletteConstraintEnabled = bp.enabled;
+    draft.paletteColors = bp.colors.slice();
+    draft.paletteSourceName = bp.sourceName || "";
+    draft.paletteStatus = bp.colors.length ? `已加载 ${bp.colors.length} 个品牌主色` : "";
   }
 
   function buildSavePayload() {
@@ -154,7 +177,12 @@ export function createRecipePanel({
         featherWidth: Number.isSafeInteger(parsedFeather) && parsedFeather >= 0 ? parsedFeather : 0,
         blendOpacity: Number.isFinite(parsedOpacity) ? Math.min(1, Math.max(0, parsedOpacity)) : 1,
         preserveAlpha: true
-      }
+      },
+      brandPalette: normalizeBrandPalette({
+        enabled: draft.paletteConstraintEnabled,
+        colors: draft.paletteColors,
+        sourceName: draft.paletteSourceName
+      })
     };
   }
 
@@ -165,6 +193,9 @@ export function createRecipePanel({
     }
     if (typeof data.sizeFissionEnabled === "boolean") {
       draft.sizeFissionEnabled = data.sizeFissionEnabled;
+    }
+    if (typeof data.brandPaletteEnabled === "boolean") {
+      draft.brandPaletteEnabled = data.brandPaletteEnabled;
     }
     const userRecipes = Array.isArray(data.creationRecipes) ? data.creationRecipes : [];
     const sampleRecipes = Array.isArray(data.builtinSampleRecipes) ? data.builtinSampleRecipes : builtinSamples;
@@ -203,7 +234,19 @@ export function createRecipePanel({
       render(container, data);
     });
     fissionToggleLabel.append(createEl(document, "span", "wb-feature-settings__label", "开启一键尺寸裂变"), fissionToggleInput);
-    headerRow.append(toggleLabel, fissionToggleLabel);
+
+    const paletteToggleLabel = createEl(document, "label", "wb-feature-settings__row");
+    const paletteToggleInput = createEl(document, "input", "wb-feature-settings__checkbox");
+    paletteToggleInput.type = "checkbox";
+    paletteToggleInput.checked = draft.brandPaletteEnabled;
+    paletteToggleInput.setAttribute("data-brand-palette-toggle", "");
+    paletteToggleInput.addEventListener("change", () => {
+      draft.brandPaletteEnabled = paletteToggleInput.checked;
+      writeBooleanPreference(storage, BRAND_PALETTE_TOGGLE_STORAGE_KEY, draft.brandPaletteEnabled);
+      render(container, data);
+    });
+    paletteToggleLabel.append(createEl(document, "span", "wb-feature-settings__label", "开启品牌风格锁定（轻量色板）"), paletteToggleInput);
+    headerRow.append(toggleLabel, fissionToggleLabel, paletteToggleLabel);
 
     section.append(
       createEl(document, "h3", "wb-content__title", "创作配方（一键复用配置）"),
@@ -446,12 +489,178 @@ export function createRecipePanel({
       }));
       btnRow.append(saveBtn, extractBtn);
 
+      const finalPromptPreviewEl = createEl(document, "p", "wb-content__copy", "");
+      finalPromptPreviewEl.setAttribute("data-recipe-final-prompt-preview", "");
+      const refreshFinalPromptPreview = () => {
+        const previewPalette = normalizeBrandPalette({
+          enabled: draft.paletteConstraintEnabled,
+          colors: draft.paletteColors,
+          sourceName: draft.paletteSourceName
+        });
+        const finalText = renderFinalRecipePrompt({
+          generation: { promptTemplate: draft.promptTemplate },
+          brandPalette: previewPalette
+        }, draft.variableValues);
+        if (previewPalette.enabled && previewPalette.colors.length > 0) {
+          finalPromptPreviewEl.textContent = `最终发送完整提示词预览（含色板约束）：${finalText}`;
+        } else {
+          finalPromptPreviewEl.textContent = `未勾选色板约束（提示词原样发送，不附加色板文字）：${finalText}`;
+        }
+      };
+      promptInput.addEventListener("input", () => { refreshFinalPromptPreview(); });
+
+      let paletteSection = null;
+      if (draft.brandPaletteEnabled) {
+        paletteSection = createEl(document, "div", "wb-studio-card");
+        paletteSection.setAttribute("data-brand-palette-section", "");
+        paletteSection.append(createEl(document, "h5", "wb-studio-card__title", "品牌风格锁定（轻量版 · 本地色板提取，不调 AI、不做自动校色）"));
+
+        const paletteFileInput = createEl(document, "input", "wb-input");
+        paletteFileInput.type = "file";
+        paletteFileInput.accept = "image/*";
+        paletteFileInput.setAttribute("data-palette-file", "");
+        paletteFileInput.addEventListener("change", () => {
+          const picked = paletteFileInput.files?.[0] || null;
+          draft.paletteFile = picked;
+          if (picked?.name) draft.paletteSourceName = picked.name;
+        });
+
+        const countSelect = createEl(document, "select", "wb-input");
+        countSelect.setAttribute("data-palette-count", "");
+        for (let count = MIN_PALETTE_COLORS; count <= MAX_PALETTE_COLORS; count += 1) {
+          const opt = createEl(document, "option", "", `${count} 色`);
+          opt.value = String(count);
+          countSelect.append(opt);
+        }
+        countSelect.value = draft.paletteColorCount;
+        countSelect.addEventListener("change", () => {
+          draft.paletteColorCount = countSelect.value;
+        });
+
+        const extractPaletteBtn = createEl(document, "button", "wb-button wb-button--quiet", "本地提取主色板");
+        extractPaletteBtn.type = "button";
+        extractPaletteBtn.setAttribute("data-action", "extract-brand-palette");
+        extractPaletteBtn.addEventListener("click", async () => {
+          if (!draft.paletteFile) {
+            draft.paletteStatus = "请先选择一张本地参考图，再提取主色板。";
+            render(container, data);
+            return;
+          }
+          try {
+            const res = await extractPalette(draft.paletteFile, { colorCount: Number(draft.paletteColorCount) || DEFAULT_PALETTE_COLORS });
+            draft.paletteColors = Array.isArray(res?.colors) ? res.colors.slice(0, MAX_PALETTE_COLORS) : [];
+            draft.paletteSourceName = draft.paletteFile?.name || draft.paletteSourceName;
+            draft.paletteStatus = draft.paletteColors.length
+              ? `已在本地提取 ${draft.paletteColors.length} 个主色（不调用 AI）。`
+              : "未能从图片中提取到主色。";
+          } catch (error) {
+            draft.paletteStatus = error instanceof Error ? error.message : "本地色板提取失败。";
+          }
+          render(container, data);
+        });
+
+        const clearPaletteBtn = createEl(document, "button", "wb-button wb-button--quiet", "清空色板");
+        clearPaletteBtn.type = "button";
+        clearPaletteBtn.setAttribute("data-action", "clear-brand-palette");
+        clearPaletteBtn.addEventListener("click", () => {
+          draft.paletteColors = [];
+          draft.paletteConstraintEnabled = false;
+          draft.paletteSourceName = "";
+          draft.paletteStatus = "已清空色板。";
+          render(container, data);
+        });
+
+        const addHexInput = createEl(document, "input", "wb-input");
+        addHexInput.type = "text";
+        addHexInput.placeholder = "#RRGGBB";
+        addHexInput.setAttribute("data-palette-hex-input", "");
+        const addHexBtn = createEl(document, "button", "wb-button wb-button--quiet", "添加 HEX");
+        addHexBtn.type = "button";
+        addHexBtn.setAttribute("data-action", "add-palette-hex");
+        addHexBtn.addEventListener("click", () => {
+          const normalized = normalizeHexColor(addHexInput.value);
+          if (!normalized) {
+            draft.paletteStatus = "请输入有效 HEX 颜色，例如 #D94E28。";
+          } else if (!draft.paletteColors.includes(normalized) && draft.paletteColors.length < MAX_PALETTE_COLORS) {
+            draft.paletteColors.push(normalized);
+            draft.paletteStatus = `已添加色值 ${normalized}`;
+          }
+          render(container, data);
+        });
+
+        const extractControls = createEl(document, "div", "wb-studio-actions");
+        extractControls.append(
+          createField(document, "参考图", paletteFileInput),
+          createField(document, "主色数量", countSelect),
+          extractPaletteBtn,
+          clearPaletteBtn,
+          addHexInput,
+          addHexBtn
+        );
+        paletteSection.append(extractControls);
+
+        const swatchesWrap = createEl(document, "div", "wb-studio-actions");
+        swatchesWrap.setAttribute("data-palette-swatches", "");
+        if (draft.paletteColors.length) {
+          for (const hex of draft.paletteColors) {
+            const chip = createEl(document, "span", "wb-palette-chip", "");
+            chip.setAttribute("data-palette-swatch", hex);
+            const block = createEl(document, "span", "wb-palette-swatch", "  ");
+            if (block.style) {
+              block.style.display = "inline-block";
+              block.style.width = "14px";
+              block.style.height = "14px";
+              block.style.backgroundColor = hex;
+              block.style.marginRight = "4px";
+            }
+            const copyBtn = createEl(document, "button", "wb-button wb-button--quiet", `复制 ${hex}`);
+            copyBtn.type = "button";
+            copyBtn.setAttribute("data-palette-copy", hex);
+            copyBtn.addEventListener("click", () => {
+              try { void globalThis.navigator?.clipboard?.writeText?.(hex); } catch {}
+              draft.paletteStatus = `已复制色值 ${hex}`;
+              render(container, data);
+            });
+            chip.append(block, copyBtn);
+            swatchesWrap.append(chip);
+          }
+        } else {
+          swatchesWrap.append(createEl(document, "span", "wb-content__copy", "暂无主色板（可选参考图本地提取 5-8 色）"));
+        }
+        paletteSection.append(swatchesWrap);
+
+        const constraintToggleWrap = createEl(document, "label", "wb-feature-settings__row");
+        const constraintCheckbox = createEl(document, "input", "wb-feature-settings__checkbox");
+        constraintCheckbox.type = "checkbox";
+        constraintCheckbox.checked = draft.paletteConstraintEnabled;
+        constraintCheckbox.setAttribute("data-recipe-palette-enabled", "");
+        constraintCheckbox.addEventListener("change", () => {
+          draft.paletteConstraintEnabled = Boolean(constraintCheckbox.checked);
+          refreshFinalPromptPreview();
+          render(container, data);
+        });
+        constraintToggleWrap.append(
+          createEl(document, "span", "wb-feature-settings__label", "色板约束（勾选后将主色板文字附在提示词末尾发送；不勾选时原样发送）"),
+          constraintCheckbox
+        );
+        paletteSection.append(constraintToggleWrap);
+        if (draft.paletteStatus) {
+          const st = createEl(document, "p", "wb-content__copy", draft.paletteStatus);
+          st.setAttribute("data-palette-status", "");
+          paletteSection.append(st);
+        }
+      }
+
+      refreshFinalPromptPreview();
+
       captureCard.append(
         grid,
         createField(document, "提示词模板（支持 {{产品名}} / {{卖点}} / {{背景}}，无变量则原样发送）", promptInput),
         slotBar,
         createField(document, "负面提示词", negInput),
         refBox,
+        ...(paletteSection ? [paletteSection] : []),
+        finalPromptPreviewEl,
         btnRow
       );
       section.append(captureCard);
@@ -554,9 +763,11 @@ export function createRecipePanel({
     if (draft.enhancedMode && selectedRecipe) {
       const selectedTemplate = selectedRecipe.generation?.promptTemplate || "";
       const slots = extractPromptVariables(selectedTemplate);
+      const selectedPalette = normalizeBrandPalette(selectedRecipe.brandPalette);
+      const hasPaletteClause = selectedPalette.enabled && selectedPalette.colors.length > 0;
       const previewBox = createEl(document, "div", "wb-studio-card");
       previewBox.append(createEl(document, "h4", "wb-studio-card__title", `当前选中配方运行时变量：${selectedRecipe.name}`));
-      if (!slots.length) {
+      if (!slots.length && !hasPaletteClause) {
         const notice = createEl(document, "p", "wb-content__copy", `纯自定义提示词（原样发送，不替换）：${selectedTemplate}`);
         notice.setAttribute("data-recipe-passthrough-notice", "");
         previewBox.append(notice);
@@ -564,7 +775,7 @@ export function createRecipePanel({
         const previewEl = createEl(document, "p", "wb-content__copy", "");
         previewEl.setAttribute("data-recipe-prompt-preview", "");
         const updatePreview = () => {
-          previewEl.textContent = `最终发送提示词预览：${renderRecipePrompt(selectedTemplate, draft.variableValues)}`;
+          previewEl.textContent = `最终发送提示词预览：${renderFinalRecipePrompt(selectedRecipe, draft.variableValues)}`;
         };
         for (const slot of slots) {
           const input = createEl(document, "input", "wb-input");

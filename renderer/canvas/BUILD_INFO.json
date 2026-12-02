@@ -136,6 +136,7 @@
     "workbench/domain/batchPlanner.mjs",
     "workbench/domain/batchProjectCreate.mjs",
     "workbench/domain/batchProjectGraph.mjs",
+    "workbench/domain/brandPalette.mjs",
     "workbench/domain/compositionPixels.mjs",
     "workbench/domain/creationRecipe.mjs",
     "workbench/domain/creativeFlowGraph.mjs",

@@ -1,3 +1,5 @@
+import { applyBrandPaletteToPrompt, normalizeBrandPalette } from "./brandPalette.mjs";
+
 export const RECIPE_FORMAT = "huajing-creation-recipe";
 export const RECIPE_FORMAT_VERSION = 1;
 export const RECIPE_CATEGORIES = Object.freeze(["食品", "母婴", "包装", "节日大促", "通用"]);
@@ -119,6 +121,11 @@ export function renderRecipePrompt(template, vars = {}) {
   }).trim();
 }
 
+export function renderFinalRecipePrompt(recipe, vars = {}) {
+  const rendered = renderRecipePrompt(recipe?.generation?.promptTemplate || "", vars);
+  return applyBrandPaletteToPrompt(rendered, recipe?.brandPalette);
+}
+
 function normalizeFixedRefs(refs) {
   if (!Array.isArray(refs)) return [];
   return refs.map((entry, index) => {
@@ -218,6 +225,10 @@ export function validateCreationRecipe(input) {
         ? exp.fileNameTemplate.trim() : "{{序号}}-成品",
       includePrompts: Boolean(exp.includePrompts)
     }),
+    brandPalette: (() => {
+      const bp = normalizeBrandPalette(input.brandPalette);
+      return Object.freeze({ enabled: bp.enabled, colors: Object.freeze(bp.colors), sourceName: bp.sourceName });
+    })(),
     createdAt,
     updatedAt: nowTs
   });

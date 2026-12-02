@@ -4,9 +4,10 @@ import {
   exportCreationRecipeJson,
   extractRecipeFromProject,
   importCreationRecipeJson,
-  renderRecipePrompt,
+  renderFinalRecipePrompt,
   validateCreationRecipe
 } from "../domain/creationRecipe.mjs";
+import { paletteTagForColors } from "../domain/brandPalette.mjs";
 import { batchTagForRun, canResumeRecipeItemStage, planRecipeBatch } from "../domain/recipeBatchPlanner.mjs";
 import { buildFissionBatchItems, fissionSpecTag, parentTagForResult, planSizeFission } from "../domain/sizeFissionPlanner.mjs";
 import { assertNotTextCompositeForAI, stripTextLayersFromAiPayload } from "../domain/textLayer.mjs";
@@ -118,6 +119,7 @@ export function createRecipeBatchService({
       refinement: { ...(existing.refinement || {}), ...(patch?.refinement || {}) },
       composition: { ...(existing.composition || {}), ...(patch?.composition || {}) },
       exportPolicy: { ...(existing.exportPolicy || {}), ...(patch?.exportPolicy || {}) },
+      brandPalette: patch?.brandPalette !== undefined ? patch.brandPalette : existing.brandPalette,
       revision: (Number(existing.revision) || 1) + 1,
       createdAt: existing.createdAt ?? ts,
       updatedAt: ts
@@ -135,7 +137,7 @@ export function createRecipeBatchService({
   async function resolveRecipePrompt(recipeOrId, vars = {}) {
     const recipe = typeof recipeOrId === "string" ? await findRecipeOrSample(recipeOrId) : recipeOrId;
     if (!recipe) throw new RangeError("找不到指定创作配方。");
-    return renderRecipePrompt(recipe.generation?.promptTemplate || "", vars);
+    return renderFinalRecipePrompt(recipe, vars);
   }
 
   async function exportRecipe(recipeId) {
@@ -181,6 +183,10 @@ export function createRecipeBatchService({
     const parentId = item?.parentResultId || item?.parentAssetId;
     if (parentId) extraTags.push(parentTagForResult(parentId));
     if (item?.fissionSpec?.label) extraTags.push(fissionSpecTag(item.fissionSpec.label));
+    if (recipe?.brandPalette?.enabled && Array.isArray(recipe.brandPalette.colors) && recipe.brandPalette.colors.length) {
+      const paletteTag = paletteTagForColors(recipe.brandPalette.colors);
+      if (paletteTag) extraTags.push(paletteTag);
+    }
     try {
       await onItemCompleted({
         batchRun,

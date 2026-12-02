@@ -1,4 +1,4 @@
-import { renderRecipePrompt, validateCreationRecipe } from "./creationRecipe.mjs";
+import { renderFinalRecipePrompt, validateCreationRecipe } from "./creationRecipe.mjs";
 
 export const DEFAULT_RECIPE_BATCH_LIMIT = 100;
 export const HARD_RECIPE_BATCH_LIMIT = 200;
@@ -63,7 +63,7 @@ export function planRecipeBatch({
     }
     usedDirs.add(productDir.toLocaleLowerCase("en-US"));
 
-    const resolvedPrompt = renderRecipePrompt(snapshot.generation.promptTemplate, {
+    const resolvedPrompt = renderFinalRecipePrompt(snapshot, {
       productName: productDir,
       index: idx + 1,
       sourceName,
@@ -93,6 +93,9 @@ export function planRecipeBatch({
       fissionSpec: item?.fissionSpec && typeof item.fissionSpec === "object" ? structuredClone(item.fissionSpec) : null,
       fillMode: typeof item?.fillMode === "string" ? item.fillMode : null,
       safeZone: item?.safeZone && typeof item.safeZone === "object" ? structuredClone(item.safeZone) : null,
+      brandPalette: snapshot.brandPalette?.enabled && snapshot.brandPalette.colors?.length
+        ? structuredClone(snapshot.brandPalette)
+        : null,
       resolvedPrompt,
       stage: "pending",
       projectId: null,

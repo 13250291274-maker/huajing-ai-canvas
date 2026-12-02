@@ -1249,7 +1249,8 @@ export function installWorkbench(windowObject = globalThis) {
             description: payload?.description || "",
             generation: gen,
             refinement: ref,
-            composition: payload?.composition
+            composition: payload?.composition,
+            brandPalette: payload?.brandPalette
           });
           shell?.setStatus(`已保存创作配方：${out.name}`);
         } else if (action === "update-creation-recipe") {
