@@ -8,6 +8,7 @@ import {
   validateCreationRecipe
 } from "../domain/creationRecipe.mjs";
 import { batchTagForRun, canResumeRecipeItemStage, planRecipeBatch } from "../domain/recipeBatchPlanner.mjs";
+import { buildFissionBatchItems, fissionSpecTag, parentTagForResult, planSizeFission } from "../domain/sizeFissionPlanner.mjs";
 import { createExportPlan } from "../domain/exportPlanner.mjs";
 
 export const IN_FLIGHT_CANCEL_WARNING = "上游可能已提交、可能已产生扣费。取消仅表示不再续跑、不再纳入本次结果，不会删除已有记录。";
@@ -171,12 +172,17 @@ export function createRecipeBatchService({
 
   async function notifyCompletedItem(batchRun, item, recipe) {
     if (typeof onItemCompleted !== "function" || item?.excludeFromResults) return;
+    const extraTags = [];
+    const parentId = item?.parentResultId || item?.parentAssetId;
+    if (parentId) extraTags.push(parentTagForResult(parentId));
+    if (item?.fissionSpec?.label) extraTags.push(fissionSpecTag(item.fissionSpec.label));
     try {
       await onItemCompleted({
         batchRun,
         item,
         recipe,
-        batchTag: batchTagForRun(batchRun.batchRunId)
+        batchTag: batchTagForRun(batchRun.batchRunId),
+        extraTags
       });
     } catch {}
   }
@@ -495,6 +501,43 @@ export function createRecipeBatchService({
     return restored;
   }
 
+  async function createSizeFissionBatch({
+    source,
+    specs = [],
+    safeZone,
+    fillMode,
+    allowScaleDown = true,
+    customSpec = null,
+    batchRunId
+  } = {}) {
+    const plan = planSizeFission({ source, specs, safeZone, fillMode, allowScaleDown, customSpec });
+    if (plan.hasOverflow) {
+      throw new RangeError(plan.warnings[0] || "主体安全区无法完整放入目标尺寸，请调整安全区或增大目标宽高。");
+    }
+    const ts = now();
+    const runId = batchRunId || newId("fission");
+    const recipe = validateCreationRecipe({
+      recipeId: `recipe-fission-${ts}`,
+      name: `尺寸裂变·${plan.parentName}`.slice(0, 80),
+      category: "通用",
+      generation: {
+        promptTemplate: "尺寸裂变 {{产品名}} {{卖点}} {{背景}}",
+        aspectRatio: "auto",
+        aspectRatioEnabled: false,
+        referenceStrength: 0.85
+      },
+      createdAt: ts,
+      updatedAt: ts
+    });
+    const planned = planRecipeBatch({
+      batchRunId: runId,
+      recipe,
+      items: buildFissionBatchItems(plan),
+      now
+    });
+    return recipeStore.createRecipeBatchRun(planned.batchRun, planned.items);
+  }
+
   return Object.freeze({
     saveRecipe,
     updateRecipe,
@@ -507,6 +550,7 @@ export function createRecipeBatchService({
     exportRecipe,
     importRecipe,
     createBatch,
+    createSizeFissionBatch,
     listBatches,
     startOrResumeBatch,
     pauseBatch,

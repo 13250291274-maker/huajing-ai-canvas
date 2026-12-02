@@ -80,6 +80,36 @@ function availableBatchTags(data) {
   return [...new Set([...fromItems, ...fromBatches])];
 }
 
+function batchDisplayLabel(tag, data) {
+  const raw = String(tag || "").trim();
+  if (!raw.startsWith("批次:")) return raw;
+  const batchRunId = raw.slice("批次:".length).trim();
+  if (!batchRunId) return raw;
+  const fromMap = data?.batchNameMap && typeof data.batchNameMap[batchRunId] === "string"
+    ? data.batchNameMap[batchRunId].trim()
+    : "";
+  const batch = (Array.isArray(data?.recipeBatches) ? data.recipeBatches : []).find((entry) => entry?.batchRunId === batchRunId);
+  const fromBatch = typeof batch?.name === "string" && batch.name.trim()
+    ? batch.name.trim()
+    : (typeof batch?.recipeSnapshot?.name === "string" ? batch.recipeSnapshot.name.trim() : "");
+  const displayName = fromMap || fromBatch;
+  return displayName ? `批次:${displayName}` : raw;
+}
+
+function itemParentLineage(item, data) {
+  const tags = Array.isArray(item?.tags) ? item.tags.map((t) => String(t || "").trim()) : [];
+  const sourceTag = tags.find((t) => t.startsWith("来源:"));
+  const parentId = (typeof item?.parentResultId === "string" && item.parentResultId.trim())
+    || (typeof item?.parentAssetId === "string" && item.parentAssetId.trim())
+    || (sourceTag ? sourceTag.slice("来源:".length).trim() : "");
+  if (!parentId) return "";
+  const parentItem = galleryItems(data).find((entry) => entry?.resultId === parentId || entry?.id === parentId || entry?.assetId === parentId);
+  const parentLabel = parentItem ? itemTitle(parentItem) : parentId;
+  const specTag = tags.find((t) => t.startsWith("裂变:"));
+  const specText = specTag ? specTag.slice("裂变:".length).trim() : "";
+  return specText ? `裂变自 ${parentLabel} (${specText})` : `裂变自 ${parentLabel}`;
+}
+
 function mediaUrl(value) {
   if (typeof value === "string" && value) return value;
   if (typeof value?.url === "string" && value.url) return value.url;
@@ -324,9 +354,15 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     const rawDate = String(item.date || favoriteSource?.savedAt || "");
     const shortDate = rawDate ? rawDate.slice(0, 10) : "";
     const originTag = item.origin === "favorite" ? "已收藏" : "项目成果";
-    const batchTags = itemBatchTags(item);
+    const batchTags = itemBatchTags(item).map((tag) => batchDisplayLabel(tag, data));
     const meta = [originTag, ...batchTags, shortDate].filter(Boolean).join(" · ");
     if (meta) card.append(createElement(document, "p", "hj-gallery__meta", meta));
+    const lineage = itemParentLineage(item, data);
+    if (lineage) {
+      const lineageEl = createElement(document, "p", "hj-gallery__meta", lineage);
+      lineageEl.setAttribute("data-gallery-parent-lineage", lineage);
+      card.append(lineageEl);
+    }
     const dimensions = itemDimensions(item);
     if (dimensions) {
       const size = createElement(document, "p", "hj-gallery__dimensions", dimensions);
@@ -407,6 +443,13 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
         }
       });
       controls.append(refine);
+    }
+    if (isSelectable(item) && data.sizeFissionEnabled !== false) {
+      const fissionBtn = createButton(document, "尺寸裂变", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "open-size-fission" });
+      fissionBtn.addEventListener("click", () => {
+        void send("open-size-fission", { item });
+      });
+      controls.append(fissionBtn);
     }
     card.append(controls);
     return card;
@@ -751,7 +794,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     allBatchOption.value = "all";
     batchSelect.append(allBatchOption);
     for (const tag of batchTags) {
-      const opt = createElement(document, "option", "", tag);
+      const opt = createElement(document, "option", "", batchDisplayLabel(tag, data));
       opt.value = tag;
       batchSelect.append(opt);
     }

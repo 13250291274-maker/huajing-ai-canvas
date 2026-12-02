@@ -1084,6 +1084,14 @@ export function installWorkbench(windowObject = globalThis) {
     if (action.includes("refinement") || action === "restore-refinements") {
       return handleRefinementAction(action, payload);
     }
+    if (action === "open-size-fission") {
+      const sourceItem = payload?.item || null;
+      shell?.setStudioData({ fissionSource: sourceItem });
+      router.navigate("workflows");
+      shell?.render();
+      shell?.setStatus(sourceItem ? `已选定裂变原图：${sourceItem.title || sourceItem.name || sourceItem.resultId || sourceItem.assetId}` : "请在「一键尺寸裂变」中选择原图。");
+      return { status: "ok", fissionSource: sourceItem };
+    }
     if ([
       "save-creation-recipe",
       "update-creation-recipe",
@@ -1093,6 +1101,7 @@ export function installWorkbench(windowObject = globalThis) {
       "import-creation-recipe",
       "extract-creation-recipe",
       "start-recipe-batch",
+      "start-size-fission-batch",
       "pause-recipe-batch",
       "resume-recipe-batch",
       "retry-recipe-batch-item",
@@ -1163,6 +1172,10 @@ export function installWorkbench(windowObject = globalThis) {
           });
           out = await recipeBatchService.startOrResumeBatch(created.batchRun.batchRunId);
           shell?.setStatus("批量队列任务已处理。");
+        } else if (action === "start-size-fission-batch") {
+          const created = await recipeBatchService.createSizeFissionBatch(payload || {});
+          out = await recipeBatchService.startOrResumeBatch(created.batchRun.batchRunId);
+          shell?.setStatus("一键尺寸裂变队列已处理。");
         } else if (action === "pause-recipe-batch") {
           out = await recipeBatchService.pauseBatch(payload?.batchRunId);
           shell?.setStatus(out?.status === "pausing" ? "已请求暂停批次：正在等待当前生图项安全收尾。" : "批次已暂停。");
@@ -1547,7 +1560,7 @@ export function installWorkbench(windowObject = globalThis) {
             };
           }
         },
-        onItemCompleted: async ({ item, batchTag }) => {
+        onItemCompleted: async ({ item, batchTag, extraTags = [] }) => {
           if (!item?.projectId || !collectionService?.setResultTags) return;
           const project = await canvasReader.queryProject(item.projectId).catch(() => null);
           const nodes = Array.isArray(project?.graph?.nodes) ? project.graph.nodes : [];
@@ -1555,9 +1568,10 @@ export function installWorkbench(windowObject = globalThis) {
             && ((Array.isArray(item.outputAssetIds) && item.outputAssetIds.includes(node.assetId))
               || (item.taskId && node.taskId === item.taskId)));
           const existingRows = await workbenchDbClient.listResultTags(item.projectId).catch(() => []);
+          const nextTags = [batchTag, ...(Array.isArray(extraTags) ? extraTags : [])].filter(Boolean);
           for (const node of matchedResults) {
             const row = Array.isArray(existingRows) ? existingRows.find((entry) => entry?.resultId === node.id) : null;
-            const merged = [...new Set([...(Array.isArray(row?.tags) ? row.tags : []), batchTag])];
+            const merged = [...new Set([...(Array.isArray(row?.tags) ? row.tags : []), ...nextTags])];
             await collectionService.setResultTags({ projectId: item.projectId, resultId: node.id, tags: merged });
           }
           if (router.getState().view === "gallery" && studioController) {

@@ -156,6 +156,7 @@
     "workbench/domain/selectionMask.mjs",
     "workbench/domain/selectionMaskCodec.mjs",
     "workbench/domain/selectionRefinementPlan.mjs",
+    "workbench/domain/sizeFissionPlanner.mjs",
     "workbench/domain/storageCleanerPolicy.mjs",
     "workbench/domain/workflowTemplate.mjs",
     "workbench/services/autoBackupService.mjs",

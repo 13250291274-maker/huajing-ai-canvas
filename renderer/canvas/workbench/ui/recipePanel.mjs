@@ -6,8 +6,10 @@ import {
   renderRecipePrompt
 } from "../domain/creationRecipe.mjs";
 import { summarizeRecipeBatch } from "../services/recipeBatchService.mjs";
+import { FISSION_PRESETS, planSizeFission } from "../domain/sizeFissionPlanner.mjs";
 
 const ENHANCED_STORAGE_KEY = "jsb.workbench.recipe-enhanced.v1";
+const SIZE_FISSION_STORAGE_KEY = "jsb.workbench.size-fission.v1";
 
 const STAGE_LABELS = Object.freeze({
   pending: "排队中",
@@ -36,18 +38,18 @@ function createField(document, labelText, control) {
   return wrap;
 }
 
-function readEnhancedPreference(storage) {
+function readBooleanPreference(storage, key, fallback = true) {
   try {
-    const raw = storage?.getItem?.(ENHANCED_STORAGE_KEY);
+    const raw = storage?.getItem?.(key);
     if (raw === "false") return false;
     if (raw === "true") return true;
   } catch {}
-  return true;
+  return fallback;
 }
 
-function writeEnhancedPreference(storage, value) {
+function writeBooleanPreference(storage, key, value) {
   try {
-    storage?.setItem?.(ENHANCED_STORAGE_KEY, value ? "true" : "false");
+    storage?.setItem?.(key, value ? "true" : "false");
   } catch {}
 }
 
@@ -58,7 +60,8 @@ export function createRecipePanel({
 } = {}) {
   const builtinSamples = createBuiltinSampleRecipes();
   const draft = {
-    enhancedMode: readEnhancedPreference(storage),
+    enhancedMode: readBooleanPreference(storage, ENHANCED_STORAGE_KEY, true),
+    sizeFissionEnabled: readBooleanPreference(storage, SIZE_FISSION_STORAGE_KEY, true),
     editingRecipeId: null,
     selectedRecipeId: null,
     categoryFilter: "全部",
@@ -82,7 +85,13 @@ export function createRecipePanel({
     variableValues: {},
     pendingCancelKey: null,
     selectedCanvasGroupId: "",
-    batchItems: []
+    batchItems: [],
+    fissionPresets: new Set(["1:1", "3:4", "16:9"]),
+    fissionCustomWidth: "",
+    fissionCustomHeight: "",
+    fissionFillMode: "",
+    fissionAllowScaleDown: true,
+    fissionSafeZone: { x: 15, y: 15, width: 70, height: 70 }
   };
 
   function loadRecipeIntoForm(recipe) {
@@ -154,6 +163,9 @@ export function createRecipePanel({
     if (typeof data.recipeEnhancedEnabled === "boolean") {
       draft.enhancedMode = data.recipeEnhancedEnabled;
     }
+    if (typeof data.sizeFissionEnabled === "boolean") {
+      draft.sizeFissionEnabled = data.sizeFissionEnabled;
+    }
     const userRecipes = Array.isArray(data.creationRecipes) ? data.creationRecipes : [];
     const sampleRecipes = Array.isArray(data.builtinSampleRecipes) ? data.builtinSampleRecipes : builtinSamples;
     const allRecipes = draft.enhancedMode ? [...userRecipes, ...sampleRecipes] : userRecipes;
@@ -175,11 +187,23 @@ export function createRecipePanel({
     toggleInput.setAttribute("data-recipe-enhanced-toggle", "");
     toggleInput.addEventListener("change", () => {
       draft.enhancedMode = toggleInput.checked;
-      writeEnhancedPreference(storage, draft.enhancedMode);
+      writeBooleanPreference(storage, ENHANCED_STORAGE_KEY, draft.enhancedMode);
       render(container, data);
     });
     toggleLabel.append(createEl(document, "span", "wb-feature-settings__label", "配方增强模式（分类/完整参数/变量预览/示例）"), toggleInput);
-    headerRow.append(toggleLabel);
+
+    const fissionToggleLabel = createEl(document, "label", "wb-feature-settings__row");
+    const fissionToggleInput = createEl(document, "input", "wb-feature-settings__checkbox");
+    fissionToggleInput.type = "checkbox";
+    fissionToggleInput.checked = draft.sizeFissionEnabled;
+    fissionToggleInput.setAttribute("data-size-fission-toggle", "");
+    fissionToggleInput.addEventListener("change", () => {
+      draft.sizeFissionEnabled = fissionToggleInput.checked;
+      writeBooleanPreference(storage, SIZE_FISSION_STORAGE_KEY, draft.sizeFissionEnabled);
+      render(container, data);
+    });
+    fissionToggleLabel.append(createEl(document, "span", "wb-feature-settings__label", "开启一键尺寸裂变"), fissionToggleInput);
+    headerRow.append(toggleLabel, fissionToggleLabel);
 
     section.append(
       createEl(document, "h3", "wb-content__title", "创作配方（一键复用配置）"),
@@ -821,6 +845,177 @@ export function createRecipePanel({
         batchCard.append(row);
       }
       section.append(batchCard);
+    }
+
+    if (draft.sizeFissionEnabled) {
+      const fissionSource = data.fissionSource || (Array.isArray(data.galleryResults) ? data.galleryResults[0] : null);
+      const fissionCard = createEl(document, "section", "wb-studio-card");
+      fissionCard.setAttribute("data-size-fission-panel", "");
+      fissionCard.append(createEl(document, "h4", "wb-studio-card__title", "一键尺寸裂变（主体安全区保护）"));
+
+      if (!fissionSource) {
+        fissionCard.append(createEl(document, "p", "wb-empty-view", "请先在「结果画廊」任意图片卡片点击“尺寸裂变”选择来源原图。"));
+      } else {
+        const srcW = Number(fissionSource.width) || 1080;
+        const srcH = Number(fissionSource.height) || 1080;
+        const srcTitle = fissionSource.title || fissionSource.name || fissionSource.resultId || fissionSource.assetId || "所选原图";
+        fissionCard.append(createEl(document, "p", "wb-content__copy", `来源原图：${srcTitle}（${srcW}×${srcH} px）`));
+
+        const safeZoneVis = createEl(document, "div", "wb-studio-card");
+        safeZoneVis.setAttribute("data-safe-zone-visualizer", "");
+        const safeBox = createEl(document, "div", "wb-safe-zone-box", "主体安全区");
+        safeBox.setAttribute("data-safe-zone-box", "");
+        if (safeBox.style) {
+          safeBox.style.left = `${draft.fissionSafeZone.x}%`;
+          safeBox.style.top = `${draft.fissionSafeZone.y}%`;
+          safeBox.style.width = `${draft.fissionSafeZone.width}%`;
+          safeBox.style.height = `${draft.fissionSafeZone.height}%`;
+        }
+        safeZoneVis.append(safeBox);
+
+        const zoneControls = createEl(document, "div", "wb-studio-grid");
+        for (const [axis, label] of [["x", "安全区左距 (%)"], ["y", "安全区顶距 (%)"], ["width", "安全区宽 (%)"], ["height", "安全区高 (%)"]]) {
+          const inp = createEl(document, "input", "wb-input");
+          inp.type = "number";
+          inp.min = "1";
+          inp.max = "100";
+          inp.value = String(draft.fissionSafeZone[axis]);
+          inp.setAttribute("data-safe-zone-input", axis);
+          inp.addEventListener("input", () => {
+            const val = Number(inp.value);
+            if (Number.isFinite(val)) {
+              draft.fissionSafeZone[axis] = Math.min(100, Math.max(0, val));
+              render(container, data);
+            }
+          });
+          zoneControls.append(createField(document, label, inp));
+        }
+
+        const scaleToggle = createEl(document, "input", "wb-feature-settings__checkbox");
+        scaleToggle.type = "checkbox";
+        scaleToggle.checked = draft.fissionAllowScaleDown;
+        scaleToggle.setAttribute("data-fission-allow-scale", "");
+        scaleToggle.addEventListener("change", () => {
+          draft.fissionAllowScaleDown = scaleToggle.checked;
+          render(container, data);
+        });
+        const scaleWrap = createEl(document, "label", "wb-feature-settings__row");
+        scaleWrap.append(createEl(document, "span", "wb-feature-settings__label", "允许等比缩放主体以适配小画幅（关闭则放不下时阻断提示）"), scaleToggle);
+
+        const presetRow = createEl(document, "div", "wb-studio-actions");
+        for (const preset of FISSION_PRESETS) {
+          const cb = createEl(document, "input", "wb-feature-settings__checkbox");
+          cb.type = "checkbox";
+          cb.checked = draft.fissionPresets.has(preset.id);
+          cb.setAttribute("data-fission-preset", preset.id);
+          cb.addEventListener("change", () => {
+            if (cb.checked) draft.fissionPresets.add(preset.id);
+            else draft.fissionPresets.delete(preset.id);
+            render(container, data);
+          });
+          const lbl = createEl(document, "label", "wb-feature-settings__row");
+          lbl.append(createEl(document, "span", "wb-feature-settings__label", `${preset.label} (${preset.width}×${preset.height})`), cb);
+          presetRow.append(lbl);
+        }
+
+        const customW = createEl(document, "input", "wb-input");
+        customW.type = "number";
+        customW.placeholder = "自定义宽 (px)";
+        customW.value = draft.fissionCustomWidth;
+        customW.setAttribute("data-fission-custom-width", "");
+        customW.addEventListener("input", () => { draft.fissionCustomWidth = customW.value; });
+
+        const customH = createEl(document, "input", "wb-input");
+        customH.type = "number";
+        customH.placeholder = "自定义高 (px)";
+        customH.value = draft.fissionCustomHeight;
+        customH.setAttribute("data-fission-custom-height", "");
+        customH.addEventListener("input", () => { draft.fissionCustomHeight = customH.value; });
+
+        const fillSelect = createEl(document, "select", "wb-input");
+        fillSelect.setAttribute("data-fission-fill-mode", "");
+        for (const [val, text] of [
+          ["", "请选择扩展填充方式（必须显式选择）"],
+          ["ai-outpaint", "AI 扩图补齐超出区域"],
+          ["smart-pad", "智能留白 / 延展背景"]
+        ]) {
+          const opt = createEl(document, "option", "", text);
+          opt.value = val;
+          fillSelect.append(opt);
+        }
+        fillSelect.value = draft.fissionFillMode;
+        fillSelect.addEventListener("change", () => {
+          draft.fissionFillMode = fillSelect.value;
+          render(container, data);
+        });
+
+        const normalizedZone = {
+          x: draft.fissionSafeZone.x / 100,
+          y: draft.fissionSafeZone.y / 100,
+          width: draft.fissionSafeZone.width / 100,
+          height: draft.fissionSafeZone.height / 100
+        };
+        const customSpec = draft.fissionCustomWidth && draft.fissionCustomHeight
+          ? { width: Number(draft.fissionCustomWidth), height: Number(draft.fissionCustomHeight) }
+          : null;
+
+        let previewPlan = null;
+        let previewError = "";
+        try {
+          if (draft.fissionFillMode) {
+            previewPlan = planSizeFission({
+              source: { ...fissionSource, width: srcW, height: srcH },
+              specs: [...draft.fissionPresets],
+              safeZone: normalizedZone,
+              fillMode: draft.fissionFillMode,
+              allowScaleDown: draft.fissionAllowScaleDown,
+              customSpec
+            });
+          }
+        } catch (error) {
+          previewError = error instanceof Error ? error.message : "裂变参数无效。";
+        }
+
+        const banner = createEl(
+          document,
+          "p",
+          "wb-content__copy",
+          !draft.fissionFillMode
+            ? "提示：请先明确选择「AI 扩图补齐」或「智能留白 / 延展背景」，系统不会静默替您决定。"
+            : previewError
+              ? previewError
+              : previewPlan?.hasOverflow
+                ? previewPlan.warnings.join("；")
+                : `安全区检查通过：共 ${previewPlan?.specs?.length || 0} 个规格，主体不会被裁切。`
+        );
+        banner.setAttribute("data-fission-status-banner", "");
+
+        const startFissionBtn = createEl(document, "button", "wb-button", "生成裂变批量队列");
+        startFissionBtn.type = "button";
+        startFissionBtn.setAttribute("data-action", "start-size-fission-batch");
+        startFissionBtn.disabled = !draft.fissionFillMode || Boolean(previewError) || Boolean(previewPlan?.hasOverflow);
+        startFissionBtn.addEventListener("click", () => void onAction("start-size-fission-batch", {
+          source: { ...fissionSource, width: srcW, height: srcH },
+          specs: [...draft.fissionPresets],
+          safeZone: normalizedZone,
+          fillMode: draft.fissionFillMode,
+          allowScaleDown: draft.fissionAllowScaleDown,
+          customSpec
+        }));
+
+        fissionCard.append(
+          safeZoneVis,
+          zoneControls,
+          scaleWrap,
+          presetRow,
+          createField(document, "自定义宽", customW),
+          createField(document, "自定义高", customH),
+          createField(document, "扩展/不足填充方式（必选）", fillSelect),
+          banner,
+          startFissionBtn
+        );
+      }
+      section.append(fissionCard);
     }
 
     container.replaceChildren(section);

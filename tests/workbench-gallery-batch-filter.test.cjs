@@ -56,15 +56,20 @@ function descendants(element) {
   return [element, ...element.children.flatMap(descendants)];
 }
 
-test("galleryPanel shows batch tags on cards and filters gallery items by batch dimension reusing resultTags", async () => {
+test("galleryPanel shows batch name (falling back to ID), parent lineage, and filters by batch key", async () => {
   const { createGalleryPanel } = await import(pathToFileURL(galleryPanelPath));
-  const panel = createGalleryPanel({ document: fakeDocument, onAction: () => {} });
+  const actions = [];
+  const panel = createGalleryPanel({ document: fakeDocument, onAction: (action, payload) => actions.push({ action, payload }) });
   const container = new FakeElement("div");
 
   const data = {
+    recipeBatches: [
+      { batchRunId: "rbatch-A", name: "饼干主图批跑" },
+      { batchRunId: "rbatch-B" }
+    ],
     galleryResults: [
       { id: "res-1", resultId: "res-1", assetId: "a-1", projectId: "p-1", title: "饼干-1", type: "image", tags: ["批次:rbatch-A"], date: "2026-12-01" },
-      { id: "res-2", resultId: "res-2", assetId: "a-2", projectId: "p-1", title: "奶瓶-1", type: "image", tags: ["批次:rbatch-B"], date: "2026-12-01" }
+      { id: "res-2", resultId: "res-2", assetId: "a-2", projectId: "p-1", title: "奶瓶-1", type: "image", tags: ["批次:rbatch-B", "来源:res-1", "裂变:3:4 竖版"], date: "2026-12-01" }
     ],
     galleryFavorites: []
   };
@@ -72,19 +77,34 @@ test("galleryPanel shows batch tags on cards and filters gallery items by batch 
   panel.render(container, data);
   assert.match(container.textContent, /饼干-1/);
   assert.match(container.textContent, /奶瓶-1/);
-  assert.match(container.textContent, /批次:rbatch-A/);
+  // rbatch-A shows friendly batch name instead of ID; rbatch-B falls back to ID
+  assert.match(container.textContent, /批次:饼干主图批跑/);
+  assert.match(container.textContent, /批次:rbatch-B/);
+  // Parent lineage shown on derived card
+  assert.match(container.textContent, /裂变自 饼干-1 \(3:4 竖版\)/);
 
   const batchSelect = descendants(container).find((el) => el.getAttribute("data-gallery-batch-filter") !== null);
   assert.ok(batchSelect);
   assert.deepEqual(
-    batchSelect.children.map((opt) => opt.value),
-    ["all", "批次:rbatch-A", "批次:rbatch-B"]
+    batchSelect.children.map((opt) => ({ value: opt.value, label: opt.textContent })),
+    [
+      { value: "all", label: "全部批次" },
+      { value: "批次:rbatch-A", label: "批次:饼干主图批跑" },
+      { value: "批次:rbatch-B", label: "批次:rbatch-B" }
+    ]
   );
 
   batchSelect.value = "批次:rbatch-A";
   batchSelect.trigger("change");
   assert.match(container.textContent, /饼干-1/);
   assert.doesNotMatch(container.textContent, /奶瓶-1/);
+
+  // Open size fission action from card
+  const fissionBtn = descendants(container).find((el) => el.getAttribute("data-action") === "open-size-fission");
+  assert.ok(fissionBtn);
+  fissionBtn.trigger("click");
+  assert.equal(actions[0].action, "open-size-fission");
+  assert.equal(actions[0].payload.item.resultId, "res-1");
 });
 
 test("collectionService.setResultTags persists batch tags into existing resultTags store", async () => {
