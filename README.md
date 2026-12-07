@@ -55,7 +55,7 @@
 ### 最新安装包
 
 - **最新版本下载页**：[GitHub Releases（Latest）](https://github.com/13250291274-maker/huajing-ai-canvas/releases/latest)
-- 当前已发布版本：`v2.5.0`（安装包文件名：`Huajing-AI-Canvas-2.5.0-win-x64.exe`，请通过上方 Latest 入口获取）
+- 当前已发布版本：`v2.6.1`（安装包文件名：`Huajing-AI-Canvas-2.6.1-win-x64.exe`，请通过上方 Latest 入口获取）
 
 ### 系统要求
 
@@ -76,6 +76,7 @@
 
 所有历史版本的发布说明、测试记录与升级方案均已归档至 `docs/` 目录：
 
+- **v2.6.1**：[v2.6.1 更新说明](docs/releases/README_RELEASE_2.6.1.md)
 - **v2.6.0**：[v2.6.0 更新说明](docs/releases/README_RELEASE_2.6.0.md)
 - **v2.5.0**：[全量升级方案](docs/release-2.5.0/huajing-2.5.0-全量升级方案.md)
 - **v2.4.5**：[v2.4.5 更新说明](docs/release-2.4.5/README_RELEASE_2.4.5.md)

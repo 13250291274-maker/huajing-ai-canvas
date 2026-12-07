@@ -1,7 +1,7 @@
 {
   "name": "jsb-desktop",
   "productName": "画境 AI 画布",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "画境 AI 画布独立 Windows 桌面版",
   "private": true,
   "main": "src/main.js",

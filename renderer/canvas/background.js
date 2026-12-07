@@ -9836,6 +9836,7 @@ function tabMatchesPattern(url, pattern) {
 
 let promptEnhancerInFlight = false;
 let activePromptEnhancerRequest = null;
+let activePromptEnhancerTabId = null;
 const PROMPT_ENHANCER_BUILD = "1.8.0";
 const PROMPT_ENHANCER_SESSION_KEY = "jsbPromptEnhancerActive";
 
@@ -9874,7 +9875,10 @@ async function readActivePromptEnhancement() {
 }
 
 async function clearActivePromptEnhancement(requestId) {
-  if (activePromptEnhancerRequest?.requestId === requestId) activePromptEnhancerRequest = null;
+  if (activePromptEnhancerRequest?.requestId === requestId) {
+    activePromptEnhancerRequest = null;
+    activePromptEnhancerTabId = null;
+  }
   if (!activePromptEnhancerRequest) promptEnhancerInFlight = false;
   try {
     const stored = await chrome.storage.session.get(PROMPT_ENHANCER_SESSION_KEY);
@@ -9970,6 +9974,7 @@ async function runCanvasPromptEnhancement(request, requestId) {
     if (!Number.isInteger(tab?.id)) {
       throw new Error("浏览器没有返回新 ChatOpens 网页的标签页编号");
     }
+    if (activePromptEnhancerRequest?.requestId === requestId) activePromptEnhancerTabId = tab.id;
     jsbDiagWrite("bg", "提示词增强: tabs.create.ok", { build: PROMPT_ENHANCER_BUILD, requestId, tabId: tab.id, windowId: tab.windowId, active: tab.active });
     try {
       await tabRegistry.groupTab(tab.id);
@@ -10600,7 +10605,14 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
         sendResponse({ accepted: false, code: "E_ENHANCE_NOT_FOUND", error: "提示词增强请求已结束" });
         return;
       }
+      const tabIdToNotify = activePromptEnhancerTabId;
       await clearActivePromptEnhancement(active.requestId);
+      if (Number.isInteger(tabIdToNotify)) {
+        void chrome.tabs.sendMessage(tabIdToNotify, {
+          type: "CANCEL_PROMPT_ENHANCEMENT_IN_PAGE",
+          requestId: active.requestId
+        }).catch(() => {});
+      }
       sendResponse({ accepted: true, requestId: active.requestId });
     })().catch((error) => sendResponse({ accepted: false, error: error instanceof Error ? error.message : String(error) }));
     return true;

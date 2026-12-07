@@ -975,8 +975,14 @@ function mirrorFallbackOrder(preferredMirrorId) {
     selection.addRange(range);
     return true;
   }
+  function isStalePromptEnhancerDraft(text) {
+    const normalized = normalizeTurnText(text || "");
+    return normalized.startsWith("你是专业的 AI 生图提示词编辑器。")
+      && normalized.includes("--- 待改写原始提示词开始 ---");
+  }
   function setComposerText(composer, text) {
     composer.focus();
+    const isEmpty = !text;
     if (composer instanceof HTMLTextAreaElement || composer instanceof HTMLInputElement) {
       const prototype = composer instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
@@ -985,14 +991,23 @@ function mirrorFallbackOrder(preferredMirrorId) {
       selectComposerContents(composer);
       let inserted = false;
       try {
-        composer.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: text }));
-        inserted = document.execCommand("insertText", false, text);
+        if (isEmpty) {
+          composer.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "deleteContentBackward", data: null }));
+          inserted = document.execCommand("delete", false);
+        } else {
+          composer.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: text }));
+          inserted = document.execCommand("insertText", false, text);
+        }
       } catch {
         inserted = false;
       }
       if (!inserted || normalizeTurnText(composerText(composer)) !== normalizeTurnText(text)) composer.textContent = text;
     }
-    composer.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    composer.dispatchEvent(new InputEvent("input", {
+      bubbles: true,
+      inputType: isEmpty ? "deleteContentBackward" : "insertText",
+      data: isEmpty ? null : text
+    }));
     composer.dispatchEvent(new Event("change", { bubbles: true }));
   }
   function imageElementSources(image) {
@@ -2009,7 +2024,17 @@ function mirrorFallbackOrder(preferredMirrorId) {
       if (!initialComposer) {
         throw new AdapterError("composer_not_ready", "ChatOpens 输入框不可用；未上传参考图或发送任务");
       }
-      const existingPrompt = normalizeTurnText(composerText(initialComposer) || "");
+      let existingPrompt = normalizeTurnText(composerText(initialComposer) || "");
+      const isStaleDraft = typeof isStalePromptEnhancerDraft === "function"
+        ? isStalePromptEnhancerDraft(existingPrompt)
+        : (existingPrompt.startsWith("你是专业的 AI 生图提示词编辑器。") && existingPrompt.includes("--- 待改写原始提示词开始 ---"));
+      if (existingPrompt && isStaleDraft
+        && countComposerAttachments() === 0
+        && !chatOpensUploadInProgress()) {
+        jsbDiagWrite("content", "检测到残留的提示词增强草稿，自动清空后继续执行正常任务");
+        setComposerText(initialComposer, "");
+        existingPrompt = normalizeTurnText(composerText(findComposer() || initialComposer) || "");
+      }
       if ((existingPrompt && existingPrompt !== requestedChatOpensPrompt)
         || countComposerAttachments() !== 0
         || chatOpensUploadInProgress()) {
@@ -2166,6 +2191,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
   }
 
   let promptEnhancerInFlight = false;
+  let promptEnhancerCancelledRequestId = "";
 
   // [升级] 提示词增强的发送时机与失败重试。
   //
@@ -2248,8 +2274,14 @@ function mirrorFallbackOrder(preferredMirrorId) {
       if (document.querySelector(stopSelector)) {
         throw new AdapterError("prompt_enhance_busy", "ChatOpens 网页正在生成，请等待完成后再增强");
       }
-      if (normalizeTurnText(composerText(composer))) {
-        throw new AdapterError("prompt_enhance_draft_present", "ChatOpens 输入框已有未发送内容，请先处理后再增强");
+      const existingDraft = normalizeTurnText(composerText(composer));
+      if (existingDraft) {
+        if (existingDraft.startsWith("你是专业的 AI 生图提示词编辑器。") && existingDraft.includes("--- 待改写原始提示词开始 ---")) {
+          jsbDiagWrite("content", "提示词增强：检测到上次残留增强草稿，自动清空");
+          setComposerText(composer, "");
+        } else {
+          throw new AdapterError("prompt_enhance_draft_present", "ChatOpens 输入框已有未发送内容，请先处理后再增强");
+        }
       }
       if (enhanceImages.length > 0) {
         jsbDiagWrite("content", "提示词增强：开始上传参考图", { count: enhanceImages.length });
@@ -2260,6 +2292,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
 
       // 循环 = 首次发送 + 最多 (MAX_ATTEMPTS - 1) 次自动重试（带图时上限为 1，见上）。
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        if (options?.requestId && typeof promptEnhancerCancelledRequestId === "string" && promptEnhancerCancelledRequestId === options.requestId) {
+          throw new AdapterError("prompt_enhance_cancelled", "提示词增强已取消");
+        }
         // 每次尝试都重新采集基线：上一轮失败留下的站点错误提示也会被算作一轮回复，
         // 重新采集才能跳过它，否则会把上一次的失败文案又当成本次结果。
         const previousUserTurnCount = userTurns().length;
@@ -2338,6 +2373,16 @@ function mirrorFallbackOrder(preferredMirrorId) {
       sendResponse({ promptEnhancerVersion: PROMPT_ENHANCER_CONTENT_VERSION });
       return false;
     }
+    if (raw && raw.type === "CANCEL_PROMPT_ENHANCEMENT_IN_PAGE") {
+      promptEnhancerCancelledRequestId = typeof raw.requestId === "string" ? raw.requestId : "";
+      const activeComposer = findComposer();
+      if (activeComposer && isStalePromptEnhancerDraft(composerText(activeComposer))) {
+        setComposerText(activeComposer, "");
+        jsbDiagWrite("content", "提示词增强取消：已清空输入框残留增强草稿");
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
     if (!raw || raw.type !== "ENHANCE_PROMPT_IN_PAGE") return false;
     const text = typeof raw.text === "string" ? raw.text : "";
     const maxChars = globalThis.__jsbPromptEnhancerPolicy?.MAX_PROMPT_CHARS || 12000;
@@ -2356,6 +2401,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
         && typeof image.mimeType === "string").slice(0, 12)
       : [];
     const options = {
+      requestId: typeof raw.requestId === "string" ? raw.requestId : "",
       mode: typeof raw.mode === "string" ? raw.mode : "standard",
       language: typeof raw.language === "string" ? raw.language : "keep",
       rows: raw.rows,
