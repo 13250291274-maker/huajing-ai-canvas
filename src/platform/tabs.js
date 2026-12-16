@@ -123,6 +123,31 @@ function configureAuthenticationPopup(webContents, site, preloadPath, onPopup) {
   });
 }
 
+function attachSiteConsoleErrorLogger(webContents, record) {
+  if (typeof webContents?.on !== 'function') return;
+  webContents.on('console-message', (...args) => {
+    let isError = false;
+    let message = '';
+    let line = 0;
+    let sourceId = '';
+    if (args.length === 1 && args[0] && typeof args[0] === 'object') {
+      const details = args[0];
+      isError = details.level === 'error';
+      message = details.message;
+      line = details.lineNumber;
+      sourceId = details.sourceId;
+    } else {
+      const [, level, msg, lineNumber, srcId] = args;
+      isError = Number(level) >= 3;
+      message = msg;
+      line = lineNumber;
+      sourceId = srcId;
+    }
+    if (!isError) return;
+    console.error('[SiteConsoleError]', record.siteId, String(message || '').slice(0, 300), sourceId ? `${sourceId}:${line || 0}` : '');
+  });
+}
+
 function isSupportedChatOpensUrl(value) {
   return providerSiteForUrl(value)?.id === 'chatopens';
 }
@@ -276,6 +301,7 @@ class DesktopTabs {
     window.webContents.on('did-finish-load', () => {
       void this.#injectAndReport(record);
     });
+    attachSiteConsoleErrorLogger(window.webContents, record);
     window.on('closed', () => {
       this.records.delete(id);
       this.#rejectPendingForTab(id, new Error('ChatOpens tab was closed'));
@@ -289,7 +315,7 @@ class DesktopTabs {
     });
     try {
       await window.loadURL(url);
-      if (!await record.injectionPromise) throw new Error('ChatOpens content script injection failed');
+      if (!await record.injectionPromise) throw new Error(record.lastInjectionError ? `ChatOpens content script injection failed: ${record.lastInjectionError}` : 'ChatOpens content script injection failed');
     } catch (error) {
       creationFailed = true;
       this.records.delete(id);
@@ -342,6 +368,7 @@ class DesktopTabs {
     popupWindow.webContents.on('did-finish-load', () => {
       void this.#injectAndReport(record);
     });
+    attachSiteConsoleErrorLogger(popupWindow.webContents, record);
     popupWindow.on('closed', () => {
       this.records.delete(id);
       this.#rejectPendingForTab(id, new Error('ChatOpens tab was closed'));
@@ -355,12 +382,14 @@ class DesktopTabs {
   #injectAndReport(record) {
     const navigation = record.documentNavigation;
     record.status = 'loading';
+    record.lastInjectionError = '';
     record.injectionPromise = this.#injectContentScripts(record).then(() => {
       if (record.window.isDestroyed() || record.documentNavigation !== navigation) return false;
       record.status = 'complete';
       this.#emitUpdated(record, { status: 'complete' });
       return true;
     }).catch((error) => {
+      record.lastInjectionError = error instanceof Error ? error.message : String(error);
       if (!record.window.isDestroyed() && record.documentNavigation === navigation) {
         record.status = 'error';
         this.#emitUpdated(record, { status: 'error' });
@@ -460,7 +489,7 @@ class DesktopTabs {
       if (!isUrlForRecordSite(record, properties.url)) throw new Error('仅支持在当前提供商的 HTTPS 页面内导航');
       record.url = properties.url;
       await record.window.loadURL(properties.url);
-      if (!await record.injectionPromise) throw new Error('ChatOpens content script injection failed');
+      if (!await record.injectionPromise) throw new Error(record.lastInjectionError ? `ChatOpens content script injection failed: ${record.lastInjectionError}` : 'ChatOpens content script injection failed');
     }
     if (typeof properties.muted === 'boolean') record.window.webContents.setAudioMuted(properties.muted);
     if (properties.active === true) {

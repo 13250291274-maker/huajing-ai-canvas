@@ -2502,3 +2502,98 @@ test('result delivery retries reuse captured image bytes and never submit a seco
   assert.equal(context.activeDeliveries.has(key), false);
 });
 
+test('ChatOpens chat paste upload does not click attachment button', async () => {
+  let attachmentClicks = 0;
+  let attachedCount = 0;
+  const context = {
+    CURRENT_PROVIDER: 'chatopens',
+    document: { title: 'ChatGPT', querySelector: () => null },
+    AdapterError: class AdapterError extends Error {},
+    findUploadInput: () => null,
+    findAttachmentButton: () => ({ click() { attachmentClicks += 1; } }),
+    findUploadMenuAction: () => null,
+    findComposer: () => ({}),
+    findComposerRegion: () => ({ querySelectorAll: () => [] }),
+    countComposerAttachments: () => attachedCount,
+    composerIsUploading: () => false,
+    decodeImage: () => ({ name: 'reference.png', type: 'image/png' }),
+    createUploadDeliveryLedger: () => ({ next: () => [{ name: 'reference.png' }], markDelivered() {} }),
+    pasteUploadImages: async () => {
+      attachedCount = 1;
+      return { ok: true, attached: 1, remaining: [] };
+    },
+    dropUploadImages: async () => false,
+    waitUntil: async (check, _timeout, failure) => { if (!check()) throw failure; },
+    jsbDiagSnapshot: () => ({}),
+    jsbDiagWrite() {}
+  };
+  vm.createContext(context);
+  vm.runInContext(`${extractContentScriptFunction('async function uploadImages(')}\nthis.runUploadImages = uploadImages;`, context);
+
+  await context.runUploadImages(null, [{ name: 'reference.png' }], undefined, 'chatopens');
+  assert.equal(attachmentClicks, 0);
+});
+
+test('inspectPage waits while ChatOpens profile is still loading', () => {
+  let text = '跳转到内容 首页 正在加载个人资料 ChatGPT';
+  const context = {
+    CURRENT_PROVIDER: 'chatopens',
+    __jsbAiProviderPolicy: loadProviderPolicy(),
+    pageText: () => text,
+    isChatOpensErrorPage: () => false,
+    findComposer: () => ({}),
+    findUploadInput: () => null,
+    hasProminentLoginCta: () => false
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+  vm.runInContext(`${extractContentScriptFunction('function inspectPage(')}\nthis.runInspectPage = inspectPage;`, context);
+
+  const loadingResult = context.runInspectPage(true);
+  assert.equal(loadingResult.ready, false);
+  assert.equal(loadingResult.reason, 'page_not_ready');
+  assert.equal(loadingResult.match, '正在加载个人资料');
+
+  text = '跳转到内容 首页 站点 ChatGPT 新聊天';
+  assert.equal(context.runInspectPage(true).ready, true);
+});
+
+test('resolveExecutionConversationUrl ignores temporary local-chatgpt URLs', () => {
+  const conversationResolver = backgroundSource.match(/function resolveExecutionConversationUrl\(graph, task\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(conversationResolver);
+  const context = {
+    __jsbChatOpensPolicy: {
+      isTemporaryConversationUrl: (url) => /\/c\/local-/i.test(String(url || ''))
+    }
+  };
+  context.globalThis = context;
+  vm.createContext(context);
+  vm.runInContext(`${conversationResolver}\nthis.resolve = resolveExecutionConversationUrl;`, context);
+
+  assert.equal(
+    context.resolve({ nodes: [] }, { id: 't1', conversationUrl: 'https://www.chatopens.ai/c/local-chatgpt%3A123' }),
+    undefined
+  );
+  assert.equal(
+    context.resolve(
+      { nodes: [{ id: 'p1', kind: 'task', conversationUrl: 'https://www.chatopens.ai/c/local-chatgpt%3A456' }] },
+      { id: 't2', conversationParentTaskId: 'p1' }
+    ),
+    undefined
+  );
+  assert.equal(
+    context.resolve({ nodes: [] }, { id: 't3', conversationUrl: 'https://www.chatopens.ai/c/6b20d149-ec1c-83e8-8e69-ad65153c37be' }),
+    'https://www.chatopens.ai/c/6b20d149-ec1c-83e8-8e69-ad65153c37be'
+  );
+});
+
+test('upgradeCenter.js avoids innerHTML so Gemini Trusted Types pages do not reject script injection', () => {
+  const upgradeCenterSource = fs.readFileSync(
+    path.join(__dirname, '..', 'renderer', 'canvas', 'upgradeCenter.js'),
+    'utf8'
+  );
+  assert.doesNotMatch(upgradeCenterSource, /\.(?:innerHTML|outerHTML)\s*=|insertAdjacentHTML\s*\(/);
+});
+
+
+

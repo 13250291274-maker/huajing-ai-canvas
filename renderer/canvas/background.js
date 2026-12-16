@@ -6556,12 +6556,16 @@ function resolveTaskConversationUrl(message, senderUrl) {
   return providerIdForUrl(senderUrl) ? senderUrl : message.conversationUrl;
 }
 function resolveExecutionConversationUrl(graph, task) {
-  if (task.conversationUrl) return task.conversationUrl;
+  const isTemp = (url) => Boolean(url) && (
+    globalThis.__jsbChatOpensPolicy?.isTemporaryConversationUrl?.(url) === true
+    || /^https:\/\/[^/]+\/c\/local-/i.test(String(url))
+  );
+  if (task.conversationUrl && !isTemp(task.conversationUrl)) return task.conversationUrl;
   if (!task.conversationParentTaskId) return void 0;
   const parent = graph.nodes.find(
     (node) => node.id === task.conversationParentTaskId && node.kind === "task"
   );
-  return parent?.conversationUrl;
+  return parent?.conversationUrl && !isTemp(parent.conversationUrl) ? parent.conversationUrl : void 0;
 }
 function isGeminiMirrorConversationUrl(url, title = "") {
   try {
@@ -9339,13 +9343,24 @@ async function startWaitingTasks() {
     for (const [key, projectId] of scopeOf) merged.set(key, projectId);
     await chrome.storage.session.set({ activeTaskScopes: [...merged] });
   });
-  for (const key of dispatchedKeys) {
+  dispatchedKeys.forEach((key, index) => {
     const scope = pendingScopes.get(key);
-    if (!scope) continue;
+    if (!scope) return;
     // [升级] 记录派发时间，供队列看门狗判断是否已超出总时限。
     if (!runningStartedAt.has(key)) runningStartedAt.set(key, Date.now());
-    runSafe(executeTask(scope.projectId, scope.taskId, scope.runId, scope.agentTest === true), `派发任务异常: ${String(key).slice(0, 60)}`);
-  }
+    const launch = () => runSafe(
+      executeTask(scope.projectId, scope.taskId, scope.runId, scope.agentTest === true),
+      `派发任务异常: ${String(key).slice(0, 60)}`
+    );
+    if (index > 0 && dispatchedKeys.length > 1 && scope.agentTest !== true) {
+      setTimeout(() => {
+        if (!queue.running.includes(key) || pendingScopes.get(key)?.runId !== scope.runId) return;
+        launch();
+      }, index * 2500);
+      return;
+    }
+    launch();
+  });
   // 放到锁外延迟执行，避免在 updateScheduler 内部重入 schedulerWrites 造成自锁。
   for (const { key, reason } of orphanKeys) {
     const detail = reason === "submission_unconfirmed"

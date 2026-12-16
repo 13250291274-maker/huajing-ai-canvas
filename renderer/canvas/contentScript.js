@@ -812,6 +812,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
     if (CURRENT_PROVIDER === "gemini" && hasProminentLoginCta()) {
       return { ready: false, reason: "login_required" };
     }
+    if (chatOpensUi && /正在加载个人资料|Loading profile/i.test(text)) {
+      return { ready: false, reason: "page_not_ready", match: "正在加载个人资料" };
+    }
     const composer = findComposer();
     if (composer) return { ready: true, composer, fileInput: findUploadInput() };
     // 其他平台只有在“没有输入框”且“出现明显的登录按钮”时才判定为未登录。
@@ -925,7 +928,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     // 因此 manual_action_required 也先等待一段时间（而不是立即报错），给自动跳转留出时间；
     // 只有在等待窗口内一直没恢复，才判定为真正需要手动处理。
     let lastDiagState = page.ready ? "ready" : page.reason;
-    while (!page.ready && (page.reason === "selector_missing" || page.reason === "manual_action_required")) {
+    while (!page.ready && (page.reason === "selector_missing" || page.reason === "manual_action_required" || page.reason === "page_not_ready")) {
       const graceMs = page.reason === "manual_action_required" ? 2e4 : timeoutMs;
       if (Date.now() - started > graceMs) break;
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -995,7 +998,6 @@ function mirrorFallbackOrder(preferredMirrorId) {
           composer.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "deleteContentBackward", data: null }));
           inserted = document.execCommand("delete", false);
         } else {
-          composer.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: text }));
           inserted = document.execCommand("insertText", false, text);
         }
       } catch {
@@ -1306,46 +1308,6 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const geminiMirrorUi = uiAdapterProfile === "geminiMirror"
       || (CURRENT_PROVIDER === "chatopens" && /gemini/i.test(pageTitle + " " + composerLabel));
     jsbDiagWrite("content", "uploadImages 开始 (images=" + images.length + ")", { ...jsbDiagSnapshot(), uiAdapterProfile, geminiMirrorUi, pageTitle, composerLabel });
-    let resolvedInput = fileInput ?? findUploadInput();
-    if (!resolvedInput) {
-      jsbDiagWrite("content", "uploadImages 未直接找到 file input，尝试附件按钮", jsbDiagSnapshot());
-      const attachmentButton = findAttachmentButton();
-      if (attachmentButton) {
-        // 若附件按钮是包着 <input type="file"> 的 label，直接给 input 赋值，避免弹出原生文件框。
-        const labelInput = attachmentButton.matches && attachmentButton.matches("label") ? attachmentButton.querySelector('input[type="file"]') : null;
-        if (labelInput) {
-          resolvedInput = labelInput;
-        } else {
-          try { attachmentButton.click(); } catch (e) {}
-          try {
-            await waitUntil(
-              () => Boolean(findUploadInput()) || (geminiMirrorUi && Boolean(findUploadMenuAction(attachmentButton))),
-              6e3,
-              new AdapterError("upload_failed", "打开附件菜单后仍未找到图片上传入口"),
-              "附件菜单出现"
-            );
-            resolvedInput = findUploadInput();
-            if (!resolvedInput && geminiMirrorUi) {
-              const uploadAction = findUploadMenuAction(attachmentButton);
-              const actionLabel = uploadAction && (uploadAction.getAttribute("aria-label") || uploadAction.getAttribute("title") || uploadAction.innerText || uploadAction.textContent || "").trim();
-              jsbDiagWrite("content", "Gemini 镜像附件菜单项探测", { found: Boolean(uploadAction), label: actionLabel || "" });
-              if (uploadAction) {
-                jsbDiagWrite("content", "Gemini 镜像点击附件菜单上传项", { label: actionLabel });
-                uploadAction.click();
-                await waitUntil(
-                  () => Boolean(findUploadInput()),
-                  6e3,
-                  new AdapterError("upload_failed", "选择上传文件后仍未找到图片上传控件"),
-                  "图片上传控件出现"
-                );
-                resolvedInput = findUploadInput();
-              }
-            }
-          } catch (e) {}
-        }
-      }
-    }
-    if (resolvedInput) jsbDiagWrite("content", "uploadImages 已定位输入控件: " + resolvedInput.tagName + (resolvedInput.type ? "[" + resolvedInput.type + "]" : "") + (resolvedInput.accept ? " accept=" + resolvedInput.accept : ""), jsbDiagSnapshot());
     const composer = findComposer();
     const region = findComposerRegion() || composer?.parentElement || null;
     const countSeen = () => {
@@ -1380,6 +1342,50 @@ function mirrorFallbackOrder(preferredMirrorId) {
       images = pasteOutcome.remaining || images.slice(pasteOutcome.attached);
     }
     if (images.length === 0) return finishUpload();
+    let resolvedInput = fileInput ?? findUploadInput();
+    let openedAttachmentMenu = false;
+    if (!resolvedInput) {
+      jsbDiagWrite("content", "uploadImages 未直接找到 file input，尝试附件按钮", jsbDiagSnapshot());
+      const attachmentButton = findAttachmentButton();
+      if (attachmentButton) {
+        // 若附件按钮是包着 <input type="file"> 的 label，直接给 input 赋值，避免弹出原生文件框。
+        const labelInput = attachmentButton.matches && attachmentButton.matches("label") ? attachmentButton.querySelector('input[type="file"]') : null;
+        if (labelInput) {
+          resolvedInput = labelInput;
+        } else {
+          try {
+            attachmentButton.click();
+            openedAttachmentMenu = true;
+          } catch (e) {}
+          try {
+            await waitUntil(
+              () => Boolean(findUploadInput()) || (geminiMirrorUi && Boolean(findUploadMenuAction(attachmentButton))),
+              6e3,
+              new AdapterError("upload_failed", "打开附件菜单后仍未找到图片上传入口"),
+              "附件菜单出现"
+            );
+            resolvedInput = findUploadInput();
+            if (!resolvedInput && geminiMirrorUi) {
+              const uploadAction = findUploadMenuAction(attachmentButton);
+              const actionLabel = uploadAction && (uploadAction.getAttribute("aria-label") || uploadAction.getAttribute("title") || uploadAction.innerText || uploadAction.textContent || "").trim();
+              jsbDiagWrite("content", "Gemini 镜像附件菜单项探测", { found: Boolean(uploadAction), label: actionLabel || "" });
+              if (uploadAction) {
+                jsbDiagWrite("content", "Gemini 镜像点击附件菜单上传项", { label: actionLabel });
+                uploadAction.click();
+                await waitUntil(
+                  () => Boolean(findUploadInput()),
+                  6e3,
+                  new AdapterError("upload_failed", "选择上传文件后仍未找到图片上传控件"),
+                  "图片上传控件出现"
+                );
+                resolvedInput = findUploadInput();
+              }
+            }
+          } catch (e) {}
+        }
+      }
+    }
+    if (resolvedInput) jsbDiagWrite("content", "uploadImages 已定位输入控件: " + resolvedInput.tagName + (resolvedInput.type ? "[" + resolvedInput.type + "]" : "") + (resolvedInput.accept ? " accept=" + resolvedInput.accept : ""), jsbDiagSnapshot());
     if (resolvedInput && typeof DataTransfer !== "undefined") {
       let attached = false;
       try {
@@ -1401,8 +1407,18 @@ function mirrorFallbackOrder(preferredMirrorId) {
         attached = true;
       } catch (e) {
         jsbDiagWrite("content", "uploadImages 招2失败: " + (e && e.message), jsbDiagSnapshot());
+      } finally {
+        if (openedAttachmentMenu && typeof document !== "undefined" && typeof KeyboardEvent === "function") {
+          try {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+          } catch {}
+        }
       }
       if (attached) return finishUpload();
+    } else if (openedAttachmentMenu && typeof document !== "undefined" && typeof KeyboardEvent === "function") {
+      try {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+      } catch {}
     }
     jsbDiagWrite("content", "uploadImages 招3: 模拟拖放", jsbDiagSnapshot());
     if (await dropUploadImages(images)) {
@@ -2124,6 +2140,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
           "ChatOpens 当前附件未全部完成或数量与任务不一致；已停止发送"
         );
       }
+    }
+    if (chatOpensChatUi && typeof setTimeout === "function") {
+      await new Promise((resolve) => setTimeout(resolve, 350));
     }
     jsbDiagWrite("content", "submitTask 发送按钮就绪，执行发送", jsbDiagSnapshot());
     await sendComposer(previousUserTurnCount, previousConversationTurnCount, geminiMirrorUi || chatOpensWorkUi || chatOpensChatUi ? findComposer() || composer : page.composer, input.prompt, CURRENT_PROVIDER === "chatopens" && !geminiMirrorUi);
