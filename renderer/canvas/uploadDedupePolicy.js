@@ -1,46 +1,29 @@
 (() => {
   "use strict";
-
-  function fingerprint(file) {
-    const name = file?.name || "";
-    const size = Number(file?.size) || (typeof file?.base64 === "string" ? file.base64.length : 0);
-    const type = file?.type || file?.mimeType || "";
-    const lastModified = Number(file?.lastModified) || 0;
-    const payload = typeof file?.base64 === "string"
-      ? `${file.base64.length}:${file.base64.slice(0, 48)}:${file.base64.slice(-48)}`
-      : "";
-    return [name, size, lastModified, type, payload].join("|");
-  }
-
+  // One ledger per run. Identical bytes may serve two different input roles.
+  // A retry is identified by its position, never by a filename or partial digest.
   function uniquePending(items) {
     const seen = new Set();
-    return (Array.isArray(items) ? items : []).filter((item) => {
-      const key = fingerprint(item);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    const instances = new Set();
+    const out = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      if (item?.slotId && seen.has(item.slotId)) continue;
+      if (item?.slotId) seen.add(item.slotId);
+      out.push(instances.has(item) ? { ...item } : item);
+      instances.add(item);
+    }
+    return out;
   }
-
   function createDeliveryLedger(items) {
     const all = uniquePending(items);
-    const delivered = new Set();
+    const pending = new Map(all.map(item => [item.slotId || item, item]));
     return {
-      next() {
-        return all.filter((item) => !delivered.has(fingerprint(item)));
+      next: () => [...pending.values()],
+      markDelivered(delivered) {
+        for (const item of delivered || []) pending.delete(item.slotId || item);
       },
-      markDelivered(itemsToMark) {
-        for (const item of Array.isArray(itemsToMark) ? itemsToMark : []) delivered.add(fingerprint(item));
-      },
-      deliveredCount() {
-        return delivered.size;
-      }
+      deliveredCount: () => all.length - pending.size
     };
   }
-
-  globalThis.__jsbUploadDedupePolicy = {
-    fingerprint,
-    uniquePending,
-    createDeliveryLedger
-  };
+  globalThis.__jsbUploadDedupePolicy = { uniquePending, createDeliveryLedger };
 })();

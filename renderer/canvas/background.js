@@ -6315,7 +6315,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: n, cooling: false });
   jsbDiagWrite("bg", "并发数已调整", { maxConcurrency: n, effectiveConcurrency: EFFECTIVE_CONCURRENCY });
   // 立即按新并发数尝试派发更多等待中的任务
-  void updateScheduler(async () => void 0);
+  void globalThis.__hjSpool?.cleanup().catch(()=>{});
+void updateScheduler(async () => void 0);
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "session" || !changes.manualQueuePaused) return;
@@ -7244,11 +7245,14 @@ async function applyTaskMessage(project, message, saveAsset) {
     }));
   }
   let graph = project.graph;
-  for (const image of message.images) {
-    const assetId = await saveAsset(decodeBase64(image.base64, image.mimeType));
+  for (const [resultIndex,image] of message.images.entries()) {
+    const assetId = await saveAsset(globalThis.__hjSpool?.blobFor(image) || decodeBase64(image.base64, image.mimeType));
     graph = appendResult(graph, message.taskId, assetId);
     graph = { ...graph, nodes: graph.nodes.map((node) => node.kind === "result" && node.taskId === message.taskId && node.assetId === assetId
-      ? { ...node, runId: message.runId ?? existingTask?.lastRunId, deliveryId: message.deliveryId }
+      ? { ...node, runId: message.runId ?? existingTask?.lastRunId, deliveryId: message.deliveryId,
+          ...(message.generationSnapshot ? {generationSnapshot:message.generationSnapshot} : {}),
+          resultIndex, ...(image.sha256?{resultHash:image.sha256}:{}),
+          ...(image.sourceKind ? {sourceKind:image.sourceKind} : {}) }
       : node) };
   }
   const responseText = normalizeResultText(message.responseText, message.images.length > 0, providerIdForUrl(message.conversationUrl));
@@ -7256,6 +7260,9 @@ async function applyTaskMessage(project, message, saveAsset) {
   if (hasResponseText) graph = appendTextResult(graph, message.taskId, responseText, message.runId ?? existingTask?.lastRunId, message.deliveryId);
   // 要图却只回文字：任务算完成（文字已经作为「文字结果」节点挂在任务右侧），
   // 但要把原因写在任务卡上，避免用户以为图漏了。
+  if (hasResponseText && message.generationSnapshot) graph = { ...graph, nodes:graph.nodes.map(node =>
+    node.kind==="text_result" && node.taskId===message.taskId && node.deliveryId===message.deliveryId
+      ? {...node,generationSnapshot:message.generationSnapshot} : node) };
   const wantedImageButGotText = Boolean(message.imageResultExpected) && message.images.length === 0;
   const withResults = { ...project, graph, updatedAt: Date.now() };
   return updateTask(withResults, message.taskId, (task) => ({
@@ -8021,6 +8028,12 @@ async function sendWithCurrentChatOpensAdapter(tabs, scripting, tabId, message, 
     onSubmitAttempt?.();
     return await tabs.sendMessage(tabId, outbound);
   } catch (e) {
+    if (provider === "gemini") {
+      throw Object.assign(new Error("Gemini 接单回执丢失，请先检查原会话。未自动重发"), {
+        reason: "submission_unconfirmed"
+      });
+    }
+    if (message.transfer) throw Object.assign(new Error("网页接单情况不明，请检查原会话，不会自动重发"),{reason:"submission_unconfirmed"});
     if (!allowResend) throw new Error(`${provider} 网页提交状态不明确，已停止重发`);
     // v0.3.24：发送时脚本已失效（页面刚导航完），重新注入后再重试一次
     jsbDiagWrite("bg", "首次发送失败，重新注入后重试", { tabId, error: String(e) });
@@ -8066,6 +8079,15 @@ var taskEventSequence = 0;
 var taskEventSequencePersisted = true;
 var queue = emptyQueue();
 var pendingScopes = /* @__PURE__ */ new Map();
+// Failed transfers may keep the original tab for a result-only retry. Never resurrect a queue entry.
+const recoverableTransfers=new Map();
+function transferSource(key) {
+  const active=pendingScopes.get(key);
+  if(active)return active;
+  const row=recoverableTransfers.get(key);
+  if(row && row.until>Date.now() && RESULT_RECOVERY_REASONS.has(queue.failed?.[key]))return row.scope;
+  recoverableTransfers.delete(key);
+}
 var agentTestSubmissionStates = /* @__PURE__ */ new Map();
 var agentTestRunKeys = /* @__PURE__ */ new Set();
 var agentTestApprovals = createAgentTestApprovalRegistry({ ttlMs: 60_000 });
@@ -8413,6 +8435,11 @@ async function persistAndBroadcast(message, resultContext) {
   }
 }
 async function removeActiveScope(key) {
+  if (typeof geminiBrowserRuns !== "undefined" && geminiBrowserRuns.has(key)) {
+    const { runId } = geminiBrowserRuns.get(key);
+    geminiBrowserRuns.delete(key);
+    await globalThis.jsbDesktop.geminiBrowser("revoke", { key, runId }).catch(() => {});
+  }
   await activeTabWrites.run("active-tabs", async () => {
     const state = await chrome.storage.session.get(["activeTaskScopes", "activeTaskTabs", "activeTaskMonitors"]);
     const active = new Map(
@@ -8579,6 +8606,7 @@ function clearTaskTimeoutAlarm(key) {
 }
 async function scheduleAutomaticRetry(key, scope, reason, detail) {
   // Closing/navigating may race with the send acknowledgement. Never run the same task again automatically after handoff.
+  if (scope?.geminiDispatched || scope?.geminiBrowser || scope?.siteDispatched) return false;
   if (scope?.standardChatOpensDispatched || classifyTaskError(reason, detail) !== "recoverable") return false;
   const current = retryStates.get(key);
   if (current?.pending === true) return true;
@@ -8897,6 +8925,10 @@ async function refreshActiveChatOpensMonitors() {
       await recoverSubmissionUnconfirmedResult(key, scope, summary);
       continue;
     }
+    if (typeof geminiBrowserRuns !== "undefined" && geminiBrowserRuns.has(key)) {
+      summary.manualActionRequired += 1;
+      continue;
+    }
     const monitor = monitors.get(key);
     if (agentTestRunKeys.has(key) && !monitor && !RESULT_RECOVERY_REASONS.has(queue.failed?.[key])) {
       summary.noMonitor += 1;
@@ -8917,6 +8949,10 @@ async function refreshActiveChatOpensMonitors() {
     }
     if (!provider) {
       if (!allowResend) summary.failed += 1;
+      continue;
+    }
+    if (!monitor && provider === "gemini") {
+      summary.manualActionRequired += 1;
       continue;
     }
     const tabId = tabs.get(key);
@@ -8988,47 +9024,119 @@ async function refreshActiveChatOpensMonitors() {
  * 注意：refMode === "global" 且全局图未设置时，返回 globalMissing = true 而不抛错，
  * 由调用方决定如何处理（执行任务时报错，增强时降级为无图继续）。
  */
-async function collectTaskReferenceImages(graph, sourceTaskId) {
+async function collectTaskReferenceImages(graph, sourceTaskId, scope) {
   const inputs = getTaskInputs(graph, sourceTaskId);
-  // v0.3.28：参考图来源可选——任务卡上选择"全局参考图"时，用全局设置的图片替代任务连线图片，
-  // 同一套产品图批量出图时免去逐个任务连线上传。
-  let refMode = "";
-  try {
-    const refModeStored = await chrome.storage.local.get(`taskRefMode:${sourceTaskId}`);
-    refMode = refModeStored[`taskRefMode:${sourceTaskId}`] === "global" ? "global" : "";
-  } catch (e) {}
-  let images = await Promise.all(
-    inputs.flatMap((input) => {
-      if (input.node.kind !== "image" && input.node.kind !== "result" && input.node.kind !== "file") return [];
-      const assetNode = input.node;
-      return [projectRepository.loadAsset(assetNode.assetId).then(async (blob) => {
-        if (!blob) throw new Error(`\u627E\u4E0D\u5230\u56FE\u7247\uFF1A${assetNode.assetId}`);
-        return {
-          name: assetNode.kind === "file" ? assetNode.title : `${input.label}.${blob.type.split("/")[1] || "png"}`,
-          mimeType: blob.type || "image/png",
-          base64: bytesToBase64(await blob.arrayBuffer())
-        };
-      })];
-    })
-  );
-  let globalMissing = false;
-  if (refMode === "global") {
-    const globalStored = await chrome.storage.local.get("globalRefImages").catch(() => ({}));
-    const globalRefs = Array.isArray(globalStored.globalRefImages) ? globalStored.globalRefImages : [];
-    globalMissing = globalRefs.length === 0;
-    images = globalRefs.map((ref, index) => ({
-      name: ref.name || `全局参考图${index + 1}.${(ref.mimeType || "image/png").split("/")[1] || "png"}`,
-      mimeType: ref.mimeType || "image/png",
-      base64: ref.base64
-    }));
-    if (!globalMissing) jsbDiagWrite("bg", "任务使用全局参考图", { sourceTaskId: String(sourceTaskId).slice(0, 60), imageCount: images.length });
-  }
-  return { inputs, images, refMode, globalMissing };
+  const refKey = "taskRefMode:" + sourceTaskId, configKey = "transferPrefs:" + sourceTaskId;
+  const stored = await chrome.storage.local.get([refKey,configKey]);
+  const refMode = stored[refKey] === "global" ? "global" : "";
+  const prefs = stored[configKey] || {};
+  const globals = refMode ? (await chrome.storage.local.get("globalRefImages")).globalRefImages || [] : null;
+  const media = globalThis.__hjMedia;
+  const slots = media.slots(inputs,globals,prefs);
+  const current = () => !scope || pendingScopes.get(createTaskScopeKey(scope.projectId,scope.taskId)) === scope;
+  const started = Date.now();
+  const images = await media.prepare(slots,prefs,id=>projectRepository.loadAsset(id),(count,total,file)=>{
+    if (scope) transferProgress(scope,"prepare",count,total,{index:file.index,size:file.size});
+  },current);
+  if (scope) scope.prepareMs = Date.now()-started;
+  return { inputs, images, refMode, globalMissing: Boolean(refMode && !globals.length) };
 }
-
+function transferProgress(scope,phase,count,total,extra={}) {
+  const { projectId,taskId,runId } = scope;
+  void chrome.runtime.sendMessage({type:"HJ_TRANSFER_VIEW",projectId,taskId:scope.parentTaskId||taskId,runId,phase,count,total,
+    platform:scope.transferRoute || "", ...extra}).catch(()=>{});
+}
+// 官网联动只属于显式选择的任务，绝不复用 Electron 的站点标签。
+const geminiBrowserRuns = new Map();
+function browserTarget(graph, task) {
+  const saved = resolveExecutionConversationUrl(graph, task);
+  const match = /^https:\/\/gemini\.google\.com\/(?:u\/\d{1,4}\/)?app\/[\w-]{1,128}(?=[?#]|$)/.exec(saved || "");
+  return match?.[0] || "https://gemini.google.com/app";
+}
+async function browserSelected(taskId) {
+  const key = "taskAiProvider:" + taskId;
+  return (await chrome.storage.local.get(key))?.[key] === "geminiBrowser";
+}
+async function prepareBrowserTask(project, task, key, runId, variantMeta, agentTestRun) {
+  const projectId = project.id, taskId = task.id;
+  const scope = pendingScopes.get(key);
+  const current = () => queue.running.includes(key) && scope?.runId === runId && scope === pendingScopes.get(key);
+  if (!current()) return;
+  if (agentTestRun || variantMeta) throw new Error("官网联动需要人工确认，请从普通任务卡运行");
+  scope.geminiBrowser = true;
+  geminiBrowserRuns.set(key, scope);
+  const { inputs, images, globalMissing } = await collectTaskReferenceImages(project.graph, taskId, scope);
+  if (globalMissing) throw new Error("请先设置全局参考图");
+  const text = inputs.filter(({ node }) => ["text", "text_result"].includes(node.kind))
+    .map(({ node }) => node.text).filter(Boolean);
+  const modeKey = "taskGeminiOutput:" + taskId;
+  const mode = (await chrome.storage.local.get(modeKey))?.[modeKey] === "image" ? "image" : "text";
+  const prompt = composeTaskPrompt({
+    connectedText: text.length === 1 && text[0].trim() === String(task.prompt || "").trim() ? [] : text,
+    prompt: task.prompt, aspectRatio: task.aspectRatio ?? "auto",
+    aspectRatioEnabled: mode === "image" && Boolean(task.aspectRatioEnabled),
+    transparentBackground: mode === "image" && Boolean(task.transparentBackground)
+  });
+  const target = browserTarget(project.graph, task);
+  if (!current()) return;
+  await persistAndBroadcast({ type: "TASK_STATUS", projectId, taskId, runId, status: "sending",
+    detail: "官网联动 · 请确认画布预览，随后在 Chrome 或 Edge 点击画境扩展。只有你能在官网发送。" });
+  if (!current()) return;
+  if (globalThis.__hjMedia) {
+    scope.transferRoute="geminiBrowser";
+    globalThis.__hjMedia.preflight(prompt,images.length,Boolean(task.conversationParentTaskId || task.conversationUrl));
+    scope.snapshot=globalThis.__hjMedia.snapshot(task,prompt,images,"geminiBrowser",mode);
+    scope.snapshot.manualWebsite = true;
+    transferProgress(scope,"ready",0,images.length,{ms:scope.prepareMs});
+  }
+  await globalThis.jsbDesktop.geminiBrowser("prepare", { key, projectId, taskId, runId, mode, target, images, prompt });
+  if (!current()) await globalThis.jsbDesktop.geminiBrowser("revoke", { key, runId });
+}
+async function handleBrowserEvent(m) {
+  await schedulerReady;
+  const { projectId, taskId, runId, deliveryId, conversationUrl } = m;
+  const key = createTaskScopeKey(projectId, taskId);
+  const scope = geminiBrowserRuns.get(key);
+  const current = () => scope?.geminiBrowser && scope.runId === runId && pendingScopes.get(key) === scope && queue.running.includes(key);
+  if (!current() || !deliveryId || (scope.browserDelivery && scope.browserDelivery !== deliveryId)) return false;
+  scope.browserDelivery = deliveryId;
+  if (m.event === "sent") return updateScheduler(async () => {
+    if (!current()) return false;
+    if (scope.browserUrl) return scope.browserUrl === conversationUrl;
+    await persistAndBroadcast({ type: "TASK_STATUS", projectId, taskId, runId, status: "generating",
+      detail: "官网已出现本轮提问 · 等待你选择本轮结果并回传" });
+    scope.browserUrl = conversationUrl;
+    if (scope.snapshot) {
+      if (m.actualText) Object.assign(scope.snapshot,{prompt:m.actualText,manualWebsite:false});
+      transferProgress(scope,"sent",scope.snapshot.slots.length,scope.snapshot.slots.length);
+    }
+    return true;
+  });
+  const base = { projectId, taskId, runId, deliveryId, conversationUrl };
+  const context = { browserScope: scope };
+  if (m.event === "result" && conversationUrl && scope.browserUrl === conversationUrl) {
+    if(globalThis.__hjSpool) {
+      for (const [index,img] of m.images.entries()) {
+        const blob=decodeBase64(img.base64,img.mimeType);
+        const preview=await globalThis.__hjSpool.verify(blob);
+        if(!current())return false;
+        img.sourceKind="selected";
+        transferProgress(scope,"download",index+1,m.images.length,{index,preview});
+      }
+    }
+    const accepted=await handlePageTaskMessage({ ...base, type: "TASK_RESULT", images: m.images,
+      responseText: m.responseText, imageResultExpected: m.imageResultExpected }, null, context);
+    if (accepted && scope.snapshot) transferProgress(scope,"saved",m.images.length,m.images.length);
+    return accepted;
+  }
+  if (!["cancelled", "declined", "refused"].includes(m.event)) return false;
+  return handlePageTaskMessage({ ...base, type: "TASK_ERROR", reason: "manual_action_required",
+    detail: m.event === "refused" ? "Gemini 疑似通用拒答，请查看原会话。画境未重发" : "官网联动已取消。网页上的草稿和已发送的提问由你处理" }, null, context);
+}
 async function executeTask(projectId, taskId, runId, agentTestRun = false) {
   const key = createTaskScopeKey(projectId, taskId);
   runId = runId || crypto.randomUUID();
+  if(typeof recoverableTransfers!=="undefined")recoverableTransfers.delete(key);
   pendingScopes.set(key, { ...(pendingScopes.get(key) || {}), projectId, taskId, runId });
   const variantMeta = aspectVariantTasks.get(key);
   const sourceTaskId = variantMeta?.parentTaskId ?? taskId;
@@ -9049,6 +9157,14 @@ async function executeTask(projectId, taskId, runId, agentTestRun = false) {
     );
     if (!project || !task) throw new Error("找不到本地任务");
     if (!variantMeta) await projectRepository.mutateProject(projectId, (current) => updateTask(current, taskId, (node) => ({ ...node, lastRunId: runId })));
+    if (globalThis.jsbDesktop?.geminiBrowser && await browserSelected(sourceTaskId)) {
+      try {
+        await prepareBrowserTask(project, task, key, runId, variantMeta, agentTestRun);
+      } catch (error) {
+        throw Object.assign(new Error(error.message || "官网联动未就绪"), { reason: "manual_action_required" });
+      }
+      return;
+    }
     conversationUrl = await resolveTaskExecutionUrl(project.graph, task) ?? await preferredMirrorRoot();
     let targetSiteId;
     if (await taskUsesChatOpensWorkProfile(project.graph, task)) targetSiteId = "chatopensWork";
@@ -9074,14 +9190,21 @@ async function executeTask(projectId, taskId, runId, agentTestRun = false) {
       await waitForTabReady(mapped.tabId);
       const currentTab = await chrome.tabs.get(mapped.tabId);
       if (providerIdForUrl(conversationUrl) === "gemini" && isGeminiLoginUrl(currentTab?.url)) {
-        const loginError = new Error("Gemini 需要先完成网页登录；Google 可能会阻止内嵌浏览器登录，画境不会绕过此保护");
+        const loginError = new Error("内置 Gemini 尚未登录，任务未发送。若 Google 拦截登录，可用顶部「Gemini 官网 ↗」手动聊天。官网登录不会同步到画境");
         loginError.reason = "login_required";
         throw loginError;
       }
       await tabRegistry.assertExpected(mapped.tabId, mapped.conversationUrl);
     }
     // [升级] 参考图收集已抽成 collectTaskReferenceImages（与「带参考图增强」共用同一份逻辑）。
-    const { inputs, images, refMode, globalMissing } = await collectTaskReferenceImages(project.graph, sourceTaskId);
+    const transferScope=pendingScopes.get(key);
+    if (transferScope?.runId !== runId || !queue.running.includes(key)) return;
+    transferScope.transferRoute=(targetSiteId || providerIdForUrl(conversationUrl))+" · "+new URL(actualConversationUrl).hostname;
+    transferScope.boundTab=mapped.tabId;
+    if(variantMeta)transferScope.parentTaskId=variantMeta.parentTaskId;
+    transferScope.initialUrl=actualConversationUrl;
+    transferScope.profile=targetSiteId || providerIdForUrl(conversationUrl);
+    const { inputs, images, refMode, globalMissing } = await collectTaskReferenceImages(project.graph, sourceTaskId, transferScope);
     const text = inputs.filter((input) => input.node.kind === "text" || input.node.kind === "text_result").map((input) => input.node.kind === "text" || input.node.kind === "text_result" ? input.node.text : "").filter(Boolean);
     if (refMode === "global" && globalMissing) {
       throw new Error("该任务已选择“全局参考图”，但尚未设置：请打开画布右上角“适配/备份”面板，在“全局参考图”里选择图片后再运行。");
@@ -9093,7 +9216,18 @@ async function executeTask(projectId, taskId, runId, agentTestRun = false) {
       refMode,
       hasConversationParent: Boolean(task.conversationParentTaskId)
     }) ?? false;
-    if (images.length === 0 && !skipOrphanCheck) {
+    const officialGemini = providerIdForUrl(conversationUrl) === "gemini";
+    let geminiOutput = "auto";
+    if (officialGemini && !variantMeta) {
+      const modeKey = `taskGeminiOutput:${sourceTaskId}`;
+      const providerKey = `taskAiProvider:${sourceTaskId}`;
+      const pref = await chrome.storage.local.get([providerKey, modeKey, "preferredAiProvider"]);
+      const effectiveGemini = pref[providerKey] === "gemini" || (!pref[providerKey] && pref.preferredAiProvider === "gemini");
+      if (effectiveGemini && ["text", "image"].includes(pref[modeKey])) {
+        geminiOutput = pref[modeKey];
+      }
+    }
+    if (images.length === 0 && !skipOrphanCheck && geminiOutput !== "text") {
       const orphanImageNodes = project.graph.nodes.filter(
         (node) => node.kind === "image" || node.kind === "file"
       );
@@ -9103,24 +9237,39 @@ async function executeTask(projectId, taskId, runId, agentTestRun = false) {
         );
       }
     }
+    if (officialGemini) jsbDiagWrite("bg", "Gemini 任务输入核对", {
+      promptLength: String(task.prompt || "").trim().length, connectedCount: text.length, imageCount: images.length,
+      sameInput: text.length === 1 && text[0].trim() === String(task.prompt || "").trim(), geminiOutput
+    });
     const message = {
       type: "EXECUTE_IN_CHATOPENS",
       projectId,
       taskId,
       runId,
+      transfer: true,
+      ...(officialGemini ? { geminiOutput } : {}),
       expectedConversationUrl: standardChatOpens ? mapped.entryUrl ?? conversationUrl : actualConversationUrl,
       uiAdapterProfile: targetSiteId === "geminiMirror" ? "geminiMirror" : targetSiteId === "chatopensWork" ? "chatopensWork" : "chatopens",
       prompt: variantMeta
         ? composeAspectVariantPrompt(task, text, variantMeta.ratio, variantMeta.transparentBackground)
         : composeTaskPrompt({
-          connectedText: text,
+          // 仅合并「一条连线文字」和「一份任务正文」完全相同的情况。
+          connectedText: providerIdForUrl(conversationUrl) === "gemini"
+            && text.length === 1 && typeof text[0] === "string"
+            && text[0].trim() && text[0].trim() === String(task.prompt || "").trim()
+            ? [] : text,
           prompt: task.prompt,
           aspectRatio: task.aspectRatio ?? "auto",
-          aspectRatioEnabled: task.aspectRatioEnabled ?? false,
-          transparentBackground: task.transparentBackground ?? false
+          aspectRatioEnabled: geminiOutput !== "text" && (task.aspectRatioEnabled ?? false),
+          transparentBackground: geminiOutput !== "text" && (task.transparentBackground ?? false)
         }),
       images
     };
+    if (pendingScopes.get(key)!==transferScope || !queue.running.includes(key)) return;
+    globalThis.__hjMedia.preflight(message.prompt,images.length,Boolean(task.conversationParentTaskId || task.conversationUrl));
+    transferScope.snapshot=globalThis.__hjMedia.snapshot(task,message.prompt,images,transferScope.transferRoute,geminiOutput);
+    if(variantMeta) Object.assign(transferScope.snapshot,{ratio:variantMeta.ratio,transparent:Boolean(variantMeta.transparentBackground)});
+    transferProgress(transferScope,"ready",0,images.length,{ms:transferScope.prepareMs});
     jsbDiagWrite("bg", "\u53D1\u9001 EXECUTE_IN_CHATOPENS \u5230 tab " + mapped.tabId, { conversationUrl, promptLen: (message.prompt || "").length, imageCount: message.images.length, uiAdapterProfile: message.uiAdapterProfile });
     if (standardChatOpens) {
       const isCurrent = () => queue.running.includes(key) && pendingScopes.get(key)?.runId === runId;
@@ -9148,10 +9297,29 @@ async function executeTask(projectId, taskId, runId, agentTestRun = false) {
       });
       jsbDiagWrite("bg", "ChatOpens 聊天页已接单，等待实际发送确认", { tabId: mapped.tabId });
     } else {
-      await sendWithCurrentChatOpensAdapter(chrome.tabs, chrome.scripting, mapped.tabId, message, {
-        allowResend: !agentTestRun,
+      if (officialGemini) {
+        const live = pendingScopes.get(key);
+        if (live?.runId !== runId || !queue.running.includes(key)) return;
+        live.geminiDispatched = true;
+      }
+      transferScope.siteDispatched=true;
+      const receipt = await sendWithCurrentChatOpensAdapter(chrome.tabs, chrome.scripting, mapped.tabId, message, {
+        allowResend: !agentTestRun && !officialGemini,
         onSubmitAttempt: agentTestRun ? () => agentTestSubmissionStates.set(key, "submitted") : undefined
       });
+      if (officialGemini) {
+        if (!queue.running.includes(key) || pendingScopes.get(key)?.runId !== runId) return;
+        if (receipt?.accepted !== true || receipt.runId !== runId) {
+          const rejected = receipt?.accepted === false;
+          throw Object.assign(new Error(rejected
+            ? "Gemini 页面未接受本次任务，请核对打开的会话"
+            : "无法确认 Gemini 是否接单，请核对原会话，避免重复发送"), {
+            reason: rejected ? "manual_action_required" : "submission_unconfirmed"
+          });
+        }
+        // 接单只说明脚本开始运行。确认网页出现本次提问后才显示生成中。
+        return;
+      }
       jsbDiagWrite("bg", "EXECUTE_IN_CHATOPENS \u5DF2\u53D1\u9001\uff0c\u7B49\u5F85\u9875\u9762\u56DE\u62A5", { tabId: mapped.tabId });
       if (!variantMeta) await persistAndBroadcast({ type: "TASK_STATUS", projectId, taskId, status: "generating" });
     }
@@ -9175,6 +9343,12 @@ async function executeTask(projectId, taskId, runId, agentTestRun = false) {
       const scope = pendingScopes.get(key);
       queue = fail(queue, key, reason);
       if (classification === "recoverable") autoRetryScheduled = await scheduleAutomaticRetry(key, scope, reason, detail);
+      if (typeof recoverableTransfers!=="undefined" && scope?.snapshot && message.type==="TASK_ERROR"
+        && RESULT_RECOVERY_REASONS.has(message.reason)) {
+        if (recoverableTransfers.size>=64) recoverableTransfers.delete(recoverableTransfers.keys().next().value);
+        recoverableTransfers.set(key,{scope,until:Date.now()+86400000});
+        transferProgress(scope,"waiting",0,0);
+      }
       if (!autoRetryScheduled) retryStates.delete(key);
       pendingScopes.delete(key);
       if (!autoRetryScheduled) sequentialEvent = await advanceSequentialBatch(key, "failed", reason);
@@ -9214,6 +9388,10 @@ const BROADCAST_TIMEOUT_MS = 10_000;
 // 统一失败入口：把卡住/失效的 running 任务移出队列并清理相关状态，
 // 供 tab 关闭、超时、启动自愈、重置队列等场景复用。
 async function failStuckTask(key, reason, detail) {
+  if (pendingScopes.get(key)?.geminiBrowser) {
+    reason = "manual_action_required";
+    detail = "官网联动已过期。请先核对网页，画境不会自动重发";
+  }
   const variantMeta = aspectVariantTasks.get(key);
   const resultRecovery = RESULT_RECOVERY_REASONS.has(reason);
   const classification = pendingScopes.get(key)?.agentTest === true ? "non-recoverable" : classifyTaskError(reason, detail);
@@ -9401,6 +9579,17 @@ async function startWaitingTasks() {
   }
 void schedulerReady.then(() => schedulerWrites.run("scheduler", startWaitingTasks)).catch(() => {});
 async function senderMayReportTask(message, senderTab, key) {
+  if (typeof geminiBrowserRuns !== "undefined" && geminiBrowserRuns.has(key)) return false;
+  const pinned = typeof transferSource==="function" ? transferSource(key) : typeof pendingScopes !== "undefined" && pendingScopes.get(key);
+  if (pinned?.boundTab && (pinned.boundTab !== senderTab?.id || !message.runId || message.runId !== pinned.runId)) return false;
+  if (pinned?.boundTab && ["HJ_STAGE","HJ_PREVIEW","TASK_RESULT"].includes(message.type)) {
+    if(pinned.pinnedDelivery && message.deliveryId!==pinned.pinnedDelivery)return false;
+    const confirmed=pinned.confirmedUrl;
+    if(confirmed && !expectedAiConversationMatches(senderTab.url,confirmed)
+      && !globalThis.__jsbChatOpensPolicy?.isPromotedConversationTransition?.(confirmed,senderTab.url))return false;
+    if(message.conversationUrl && !expectedAiConversationMatches(senderTab.url,message.conversationUrl)
+      && !globalThis.__jsbChatOpensPolicy?.isPromotedConversationTransition?.(message.conversationUrl,senderTab.url))return false;
+  }
   if (!senderTab?.id || !senderTab.url) return false;
   const mapped = tabRegistry.taskTabs.get(key);
   if (tabRegistry.ownsTab(key, senderTab.id)) {
@@ -9441,6 +9630,10 @@ async function handleAspectVariantMessage(message, senderTab, key, variantMeta) 
     const parent = project?.graph.nodes.find((node) => node.id === variantMeta.parentTaskId && node.kind === "task");
     if (!parent) return false;
     if (message.type === "TASK_ERROR") {
+      if (scope?.snapshot && RESULT_RECOVERY_REASONS.has(message.reason) && typeof recoverableTransfers!=="undefined") {
+        if(recoverableTransfers.size>=64)recoverableTransfers.delete(recoverableTransfers.keys().next().value);
+        recoverableTransfers.set(key,{scope,until:Date.now()+86400000});
+      }
       queue = fail(queue, key, message.reason);
       pendingScopes.delete(key); clearTaskTimeoutAlarm(key);
       if (!RESULT_RECOVERY_REASONS.has(message.reason)) {
@@ -9456,11 +9649,14 @@ async function handleAspectVariantMessage(message, senderTab, key, variantMeta) 
       await projectRepository.mutateProject(message.projectId, async (current) => {
         if (current.graph.nodes.some((node) => node.variantTaskId === message.taskId && node.variantDeliveryId === message.deliveryId)) return current;
         let graph = current.graph;
-        for (const image of message.images) {
-          const assetId = await projectRepository.saveAsset(decodeBase64(image.base64, image.mimeType));
+        const source=scope || (typeof transferSource==="function" && transferSource(key));
+        for (const [resultIndex,image] of message.images.entries()) {
+          const assetId = await projectRepository.saveAsset(globalThis.__hjSpool?.blobFor(image) || decodeBase64(image.base64, image.mimeType));
           graph = appendResult(graph, variantMeta.parentTaskId, assetId);
           graph = { ...graph, nodes: graph.nodes.map((node) => node.assetId === assetId ? {
             ...node, title: `${variantMeta.parentTaskName || "生图任务"}·${variantMeta.ratio}`,
+            resultIndex,sourceKind:image.sourceKind,resultHash:image.sha256,
+            ...(source?.snapshot && source.runId===message.runId ? {generationSnapshot:source.snapshot}:{}),
             variantTaskId: message.taskId, variantDeliveryId: message.deliveryId,
             variantRunId: message.runId, variantConversationUrl: conversationUrl
           } : node) };
@@ -9468,6 +9664,8 @@ async function handleAspectVariantMessage(message, senderTab, key, variantMeta) 
         return { ...current, graph, updatedAt: Date.now() };
       });
     });
+    const ack=await broadcast({ ...message, conversationUrl, persisted: true });
+    if(!resultDeliveryPolicy.isCanvasQueuedAck(ack))return false;
     const failed = { ...queue.failed }; delete failed[key];
     queue = advance({ ...queue, failed, running: queue.running.filter((id) => id !== key),
       waiting: queue.waiting.filter((id) => id !== key),
@@ -9476,7 +9674,6 @@ async function handleAspectVariantMessage(message, senderTab, key, variantMeta) 
     retryStates.delete(key); noteTaskSuccess(key);
     await removeActiveScope(key); aspectVariantTasks.delete(key);
     await recordDailyStats(message);
-    await broadcast({ ...message, conversationUrl, persisted: true });
     return true;
   });
 }
@@ -9515,7 +9712,7 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
     }
     return false;
   };
-  if (message.type === "TASK_RESULT" && message.images.some((image) => !image || typeof image.base64 !== "string" || !image.base64 || !/^image\//.test(image.mimeType || ""))) {
+  if (message.type === "TASK_RESULT" && message.images.some((image) => !image || (!globalThis.__hjSpool?.blobFor(image) && (typeof image.base64 !== "string" || !image.base64)) || !/^image\//.test(image.mimeType || ""))) {
     return rejectResult("payload-validation", "INVALID_IMAGE_PAYLOAD");
   }
   const key = createTaskScopeKey(message.projectId, message.taskId);
@@ -9530,14 +9727,19 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
       && node.variantDeliveryId === message.deliveryId && node.variantRunId === message.runId);
     if (receipt && resultDeliveryPolicy.sameConversation(senderTab?.url, receipt.variantConversationUrl)) return true;
   }
-  if (!await senderMayReportTask(message, senderTab, key)) {
+  // browserScope comes only from the main process event handler, never from the message payload.
+  const browserScope = rejectionContext?.browserScope;
+  const browserAuthorized = browserScope && browserScope === geminiBrowserRuns.get(key)
+    && browserScope === pendingScopes.get(key) && browserScope.runId === message.runId
+    && browserScope.browserDelivery === message.deliveryId && queue.running.includes(key);
+  if (browserScope ? !browserAuthorized : !await senderMayReportTask(message, senderTab, key)) {
     return rejectResult("sender-validation", "SENDER_NOT_ALLOWED", {
       tabId: senderTab?.id,
       provider: providerIdForUrl(senderTab?.url)
     }, "任务结果回传因来源校验被拒绝");
   }
   const conversationUrl = resolveTaskConversationUrl(message, senderTab?.url);
-  if (conversationUrl) tabRegistry.updateConversation(key, conversationUrl);
+  if (conversationUrl && !browserAuthorized) tabRegistry.updateConversation(key, conversationUrl);
   const recoveryScope = pendingScopes.get(key);
   if (message.type === "TASK_ERROR" && queue.failed?.[key] === "submission_unconfirmed"
     && recoveryScope?.resultOnlyRecovery === true) {
@@ -9573,6 +9775,9 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
     if (!project) return rejectResult("task-lookup", "PROJECT_MISSING");
     if (!task) return rejectResult("task-lookup", "TASK_MISSING");
     const scope = pendingScopes.get(key);
+    if (browserAuthorized && (scope !== browserScope || !queue.running.includes(key) || task.lastRunId !== message.runId)) {
+      return rejectResult("run-validation", "STALE_BROWSER_RUN");
+    }
     if (queue.failed?.[key] === "submission_unconfirmed" && !scope?.resultOnlyRecovery) return rejectResult("recovery-scope", "RECOVERY_SCOPE_MISSING");
     if (scope?.resultOnlyRecovery && message.type === "TASK_RESULT" && message.images.length === 0) return rejectResult("recovery-scope", "RECOVERY_REQUIRES_IMAGE");
     const currentRunId = scope?.runId || task.lastRunId;
@@ -9610,7 +9815,11 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
     if (!scope && !queue.running.includes(key) && !RESULT_RECOVERY_REASONS.has(queue.failed?.[key]) && !lateConversationResult) return rejectResult("task-state", "TASK_INACTIVE");
     if (!duplicateResult) {
       try {
-        await persistAndBroadcast({ ...message, conversationUrl }, resultFailureContext);
+        const committed = { ...message, conversationUrl };
+        delete committed.generationSnapshot;
+        const origin=scope || (typeof transferSource==="function" && transferSource(key));
+        if (origin?.snapshot && origin.runId===message.runId && message.type === "TASK_RESULT") committed.generationSnapshot=origin.snapshot;
+        await persistAndBroadcast(committed, resultFailureContext);
       } catch (error) {
         if (message.type === "TASK_RESULT") {
           const errorName = typeof error?.name === "string" && /^[A-Za-z][A-Za-z0-9]*$/.test(error.name) ? error.name : "Error";
@@ -10099,6 +10308,7 @@ async function cancelTaskKeyInScheduler(key) {
   const wasActive = queue.waiting.includes(key) || queue.running.includes(key) || pendingScopes.has(key) || retryStates.has(key);
   if (!wasActive) return { wasActive: false, cancelledScope: null, variantMeta: null, sequentialEvent: null };
   const cancelledScope = pendingScopes.get(key) ?? parseTaskScopeKey(key);
+  if(cancelledScope?.runId)void globalThis.__hjSpool?.cleanup(r=>r.projectId===cancelledScope.projectId && r.taskId===cancelledScope.taskId && r.runId===cancelledScope.runId).catch(()=>{});
   const variantMeta = aspectVariantTasks.get(key) ?? null;
   let sequentialEvent = null;
   const batch = sequentialBatchForTaskKey(key);
@@ -10377,6 +10587,45 @@ async function handlePortableTransferBeginMessage(raw, sender, sendResponse) {
 }
 
 function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
+  if (raw?.type === "HJ_STAGE" || raw?.type === "HJ_PREVIEW") {
+    void (async()=>{
+      await schedulerReady;
+      const key=createTaskScopeKey(raw.projectId,raw.taskId),scope=transferSource(key);
+      const live=()=>scope && scope.runId===raw.runId && (queue.running.includes(key) ||
+        (raw.type==="HJ_STAGE" && RESULT_RECOVERY_REASONS.has(queue.failed?.[key]))) && transferSource(key)===scope;
+      if (!live()) return {unsupported:true};
+      if (!await senderMayReportTask(raw,sender.tab,key) || !live()) return {error:true};
+      if (raw.type==="HJ_PREVIEW") {
+        if (typeof raw.preview==="string" && raw.preview.length<150000 && /^data:image\/(jpeg|webp);base64,[a-z0-9+/=]+$/i.test(raw.preview)
+          && Number.isInteger(raw.index) && raw.index>=0 && raw.index<raw.total && raw.total<=32) {
+          transferProgress(scope,"preview",raw.index+1,raw.total,{index:raw.index,preview:raw.preview});
+        }
+        return {ok:true};
+      }
+      const spool=globalThis.__hjSpool;
+      if(!raw.image) return {part:await spool.lookup(raw)};
+      const {part,count,preview}=await spool.put(raw,live);
+      if(live())transferProgress(scope,"download",count,raw.total,{preview,index:raw.index});
+      return {part};
+    })().then(sendResponse,()=>sendResponse({error:true}));
+    return true;
+  }
+  if (raw?.type === "HJ_TRANSFER_PROGRESS") {
+    void (async () => {
+      const key=createTaskScopeKey(raw.projectId,raw.taskId), scope=pendingScopes.get(key);
+      if (!scope || !queue.running.includes(key) || scope.runId!==raw.runId || !await senderMayReportTask(raw,sender.tab,key)
+        || !["upload","sent","download"].includes(raw.phase) || !Number.isInteger(raw.count) || !Number.isInteger(raw.total)
+        || raw.count<0 || raw.total<raw.count || raw.total>1000 || pendingScopes.get(key)!==scope) return false;
+      transferProgress(scope,raw.phase,raw.count,raw.total,{ms:Math.min(3600000,Math.max(0,Number(raw.ms)||0))});
+      return true;
+    })().then(ok=>sendResponse({ok}),()=>sendResponse({ok:false}));
+    return true;
+  }
+  if (raw?.type === "GEMINI_BROWSER_EVENT") {
+    if (sender?.id !== "jsb-desktop" || sender.geminiBrowser !== true || sender.tab) return false;
+    void handleBrowserEvent(raw).then(accepted => sendResponse({ accepted }), () => sendResponse({ accepted: false }));
+    return true;
+  }
   if (raw?.type === "WORKBENCH_PORTABLE_TRANSFER_BEGIN") {
     void handlePortableTransferBeginMessage(raw, sender, sendResponse).catch((error) => sendResponse({
       accepted: false,
@@ -11203,6 +11452,11 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
       const scope = pendingScopes.get(key);
       if (message.runId && scope?.runId && message.runId !== scope.runId) return false;
       if (!queue.running.includes(key) || !await senderMayReportTask(message, sender.tab, key)) return false;
+      if(scope?.boundTab) {
+        if(scope.pinnedDelivery && scope.pinnedDelivery!==message.deliveryId)return false;
+        scope.pinnedDelivery=message.deliveryId;
+        scope.confirmedUrl=canonicalUrl;
+      }
       const nextContext = message.resultContext && typeof message.resultContext === "object"
         ? { ...message.resultContext, conversationUrl: canonicalUrl }
         : undefined;
@@ -11227,7 +11481,8 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
           }));
         }).catch(() => {});
       }
-      if (scope?.standardChatOpens && message.runId === scope.runId && !aspectVariantTasks.has(key)
+      const confirmedGemini = providerIdForUrl(canonicalUrl) === "gemini" && Boolean(scope?.runId);
+      if ((scope?.standardChatOpens || confirmedGemini) && message.runId === scope.runId && !aspectVariantTasks.has(key)
         && queue.running.includes(key) && pendingScopes.get(key)?.runId === scope.runId) {
         await persistAndBroadcast({
           type: "TASK_STATUS", projectId: message.projectId, taskId: message.taskId,
@@ -11268,6 +11523,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
           resultContext: updatedContext
         });
       }
+      if(scope?.boundTab)scope.confirmedUrl=nextUrl;
       tabRegistry.updateConversation(key, nextUrl);
       await projectWrites.run(message.projectId, async () => {
         await projectRepository.mutateProject(message.projectId, (current) => updateTask(current, message.taskId, (node) => ({
@@ -11433,6 +11689,9 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
       const project = await projectRepository.loadProject(message.projectId);
       const task = project?.graph.nodes.find((node) => node.id === message.taskId && node.kind === "task");
       if (!project || !task) throw new Error("找不到要打开的任务");
+      if (globalThis.jsbDesktop?.geminiBrowser && await browserSelected(task.id)) {
+        return globalThis.jsbDesktop.geminiBrowser("open", { target: browserTarget(project.graph, task) });
+      }
       const conversationUrl = task?.kind === "task" && project ? await resolveTaskExecutionUrl(project.graph, task) : void 0;
       return tabRegistry.open(
         createTaskScopeKey(message.projectId, message.taskId),
@@ -11492,7 +11751,29 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
     const backgroundTestRun = pendingScopes.get(key)?.agentTest === true;
     const rejection = {};
     const messageStartedAt = Date.now();
-    void handlePageTaskMessage(message, sender.tab, rejection).then((accepted) => {
+    const staged = message.type==="TASK_RESULT" && message.images?.some(image=>image?.staged);
+    const stagedScope=typeof transferSource==="function"?transferSource(key):pendingScopes.get(key);
+    const processResult=async()=>{
+      if (!staged) return handlePageTaskMessage(message,sender.tab,rejection);
+      if(!await senderMayReportTask(message,sender.tab,key))return false;
+      // Lost acknowledgements can arrive after staging cleanup. Only the stored delivery can be acknowledged.
+      const project=await projectRepository.loadProject(message.projectId);
+      const task=project?.graph.nodes.find(n=>n.id===message.taskId && n.kind==="task");
+      if (task?.lastDeliveryId===message.deliveryId && task.lastRunId===message.runId && task.status==="completed"
+        && !queue.running.includes(key) && !RESULT_RECOVERY_REASONS.has(queue.failed?.[key])) return true;
+      if(message.taskId.startsWith("variant-") && !aspectVariantTasks.has(key)) {
+        const receipt=project?.graph.nodes.find(n=>n.variantTaskId===message.taskId && n.variantRunId===message.runId && n.variantDeliveryId===message.deliveryId);
+        return Boolean(receipt && resultDeliveryPolicy.sameConversation(sender.tab?.url,receipt.variantConversationUrl));
+      }
+      const restored=await globalThis.__hjSpool.hydrate(message);
+      return handlePageTaskMessage(restored,sender.tab,rejection);
+    };
+    void processResult().then((accepted) => {
+      if (accepted && message.type==="TASK_RESULT" && stagedScope && stagedScope.runId===message.runId) {
+        recoverableTransfers.delete(key);
+        transferProgress(stagedScope,"saved",message.images.length,message.images.length,{ms:Date.now()-messageStartedAt});
+        if(staged)void globalThis.__hjSpool.cleanup(r=>r.scope===globalThis.__hjSpool.scopeKey(message)).catch(()=>{});
+      }
       sendResponse({
         accepted,
         persisted: accepted && message.type === "TASK_RESULT",

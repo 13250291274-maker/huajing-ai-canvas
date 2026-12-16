@@ -9,7 +9,7 @@
 
   var STORAGE_KEY = "jsbPromptVarHistory";
   var MAX_HISTORY = 80;
-  var VAR_REGEX = /【([^【】\r\n]{1,24})】/g;
+  var VAR_REGEX = /【([^【】\r\n]{1,24})】|\{\{([^{}\r\n]{1,24})\}\}/g;
 
   function extractVariables(text) {
     var source = String(text || "");
@@ -18,7 +18,7 @@
     VAR_REGEX.lastIndex = 0;
     var match;
     while ((match = VAR_REGEX.exec(source)) !== null) {
-      var name = String(match[1] || "").trim();
+      var name = String(match[1] || match[2] || "").trim();
       if (!name || seen[name]) continue;
       seen[name] = true;
       list.push(name);
@@ -29,10 +29,10 @@
   function fillVariables(text, values) {
     var source = String(text || "");
     var map = values && typeof values === "object" ? values : {};
-    return source.replace(VAR_REGEX, function (full, rawName) {
-      var name = String(rawName || "").trim();
+    return source.replace(VAR_REGEX, function (full, rawName, braces) {
+      var name = String(rawName || braces || "").trim();
       var replacement = Object.prototype.hasOwnProperty.call(map, name) ? String(map[name] ?? "").trim() : "";
-      return replacement ? replacement : full;
+      return replacement || (name.endsWith("?") ? "" : full);
     });
   }
 
@@ -158,7 +158,7 @@
     titleEl.textContent = options.title ? ("填写变量 · " + options.title) : "填写提示词变量";
     var subEl = doc.createElement("p");
     subEl.className = "jsb-pl-var-modal__sub";
-    subEl.textContent = "已自动填入上次常用值；留空项会保留原【占位符】，也可直接跳过填空。";
+    subEl.textContent = "已填入上次常用值。可选项留空会省略。跳过填空可先写入草稿，请在发送前补全。";
     headingWrap.append(titleEl, subEl);
     var closeBtn = doc.createElement("button");
     closeBtn.type = "button";
@@ -191,14 +191,14 @@
       row.className = "jsb-pl-var-modal__row";
       var label = doc.createElement("label");
       label.className = "jsb-pl-var-modal__label";
-      label.textContent = "【" + name + "】";
+      label.textContent = name.replace(/\?$/, "") + (name.endsWith("?")?" · 可选":" · 必填");
       var inputWrap = doc.createElement("div");
       inputWrap.className = "jsb-pl-var-modal__input-wrap";
       var input = doc.createElement("input");
       input.type = "text";
       input.className = "jsb-pl-var-modal__input";
       input.value = values[name];
-      input.placeholder = "输入「" + name + "」，留空则保留占位符";
+      input.placeholder = name.endsWith("?")?"留空则省略":"请输入"+name;
       input.setAttribute("data-var-name", name);
       input.addEventListener("input", function () {
         values[name] = input.value;
@@ -263,6 +263,8 @@
       else if (typeof options.onConfirm === "function") options.onConfirm(content);
     }
     function confirm() {
+      const missing=vars.findIndex(n=>!n.endsWith("?") && !values[n].trim());
+      if (missing>=0) { inputs[missing]?.focus(); previewBox.textContent="请填写必填项 · "+vars[missing];return; }
       saveVarHistory(values, options.storage);
       var assembled = fillVariables(content, values);
       cleanup();

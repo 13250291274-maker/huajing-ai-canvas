@@ -102,6 +102,7 @@ function respondToRequest(request, listeners, responseChannel) {
 }
 
 const bridge = Object.freeze({
+  geminiBrowser: (action, payload) => ipcRenderer.invoke('jsb:gemini-browser', action, payload),
   openChatOpens: () => ipcRenderer.invoke('jsb:open-chatopens'),
   sendRuntimeMessage: (message) => ipcRenderer.invoke('jsb:runtime:send', message),
   onRuntimeMessage: (listener) => {

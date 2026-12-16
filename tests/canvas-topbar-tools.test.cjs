@@ -138,7 +138,7 @@ test('dom scheduler dispatch mounts both entries after a late top bar mutation',
 
   observe();
   assert.equal(registrations.length, 1);
-  assert.deepEqual(Array.from(registrations[0].options.selectors), ['.topbar-actions', '.media-node', '.task-card']);
+  assert.deepEqual(Array.from(registrations[0].options.selectors), ['.topbar-actions', '.media-node', '.task-card', '.text-result-node']);
   assert.equal(harness.actions, null);
 
   const actions = harness.mountTopbar();

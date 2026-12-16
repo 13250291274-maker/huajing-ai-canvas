@@ -196,7 +196,14 @@ function mirrorFallbackOrder(preferredMirrorId) {
   // v0.3.21：串行写入队列，避免并发 get/set 竞态导致日志互相覆盖丢失
   var jsbDiagWriteQueue = Promise.resolve();
   function jsbDiagWrite(src, msg, data) {
-    const entry = { t: jsbDiagTime(), src, msg, data: data ?? null };
+    const redact=value=>String(value).replace(/https?:\/\/[^\s"']+/gi,"[站点地址]").replace(/data:[^\s]+/gi,"[数据]").slice(0,400);
+    const safe={};
+    for (const [k,v] of Object.entries(data||{})) {
+      if(/url|text$|title|content|cookie|token|prompt$|base64|message|detail|account|src$|error$|html|snippet|head$/i.test(k)) continue;
+      if (typeof v==="boolean" || typeof v==="number")safe[k]=v;
+      else if(typeof v==="string" && v.length<160)safe[k]=redact(v);
+    }
+    const entry = { t: jsbDiagTime(), src, msg:redact(msg), data: safe };
     jsbDiagWriteQueue = jsbDiagWriteQueue.then(() =>
       chrome.storage.local.get(JSB_DIAG_KEY).then((stored) => {
         const list = Array.isArray(stored[JSB_DIAG_KEY]) ? stored[JSB_DIAG_KEY] : [];
@@ -313,7 +320,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     uploadInput: ["#upload-files",'[data-testid="upload-photos-input"]','[data-test-id="upload-files"]','input[type="file"][accept*="image"]:not([capture])','input[type="file"][accept*="video"]:not([capture])'],
     attachmentButton: ['#composer-plus-btn','[data-testid="composer-plus-btn"]','[data-test-id="upload-file-button"]','button[aria-label*="Attach" i]','button[aria-label*="Upload" i]','button[aria-label*="添加文件"]','button[aria-label*="上传文件"]','button[aria-label*="Add file" i]','button[mattooltip*="Upload" i]']
   };
-  var ADAPTER_RULES = DEFAULT_ADAPTER_RULES;
+  var ADAPTER_RULES = CURRENT_PROVIDER === "gemini" ? mergeAdapterRules({}) : DEFAULT_ADAPTER_RULES;
   function mergeAdapterRules(override) {
     const merged = {};
     for (const key of Object.keys(DEFAULT_ADAPTER_RULES)) {
@@ -338,7 +345,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
   const adapterRulesListener = (changes, area) => {
     if (area === "local" && changes.adapterRules) {
       const r = changes.adapterRules.newValue;
-      ADAPTER_RULES = r && typeof r === "object" ? mergeAdapterRules(r) : DEFAULT_ADAPTER_RULES;
+      ADAPTER_RULES = r && typeof r === "object" ? mergeAdapterRules(r)
+        : CURRENT_PROVIDER === "gemini" ? mergeAdapterRules({}) : DEFAULT_ADAPTER_RULES;
     }
   };
   globalThis.__jsbAdapterRulesChangeListener = adapterRulesListener;
@@ -543,6 +551,10 @@ function mirrorFallbackOrder(preferredMirrorId) {
   }
   function findComposerRegion() {
     const composer = findComposer();
+    if (CURRENT_PROVIDER === "gemini") {
+      const host = composer?.closest("input-area-v2, input-area, [data-test-id='input-area']");
+      if (host) return host;
+    }
     if (CURRENT_PROVIDER === "chatopens" && /gemini/i.test(document.title || "")) {
       const knownRegion = composer?.closest('[data-testid="composer"], [data-type="unified-composer"]');
       if (knownRegion) return knownRegion;
@@ -688,6 +700,35 @@ function mirrorFallbackOrder(preferredMirrorId) {
   function countComposerAttachments() {
     const region = findComposerRegion();
     if (!region) return 0;
+    if (CURRENT_PROVIDER === "gemini") {
+      // 只统计已挂载的附件。不要把常驻的「添加附件」按钮当成上传成功。
+      const removeControls = [...region.querySelectorAll([
+        'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove image" i]',
+        'button[aria-label*="Remove attachment" i]', 'button[aria-label*="删除文件"]',
+        'button[aria-label*="移除文件"]', 'button[aria-label*="移除图片"]',
+        'button[aria-label*="删除图片"]', 'button[aria-label*="移除附件"]',
+        'button[aria-label*="删除附件"]', 'button[data-test-id*="remove-file"]'
+      ].join(","))].filter(isElementVisible);
+      if (removeControls.length) return removeControls.length;
+      const cards = [...region.querySelectorAll([
+        'file-chip', 'file-preview', 'attachment-preview', 'uploader-file-preview',
+        '[data-test-id="file-preview"]', '[data-test-id="attachment-preview"]',
+        '[data-testid="attachment-preview"]', '.attachment-preview', '.file-preview',
+        '.image-preview', '.uploaded-file'
+      ].join(","))].filter(isElementVisible);
+      return cards.filter((node) => !cards.some((other) => node !== other && other.contains(node))).length;
+    }
+    // Prefer one control per file over nested cards or persistent attachment toolbars.
+    if (region.ownerDocument) {
+      const controls=[...region.querySelectorAll([
+        'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove attachment" i]',
+        'button[aria-label*="Remove image" i]', 'button[aria-label*="移除附件"]',
+        'button[aria-label*="删除附件"]', 'button[aria-label*="移除文件"]','button[aria-label*="删除文件"]'
+      ].join(","))].filter(isElementVisible);
+      if (controls.length) return controls.length;
+      const cards=[...region.querySelectorAll('[data-testid="composer-attachment"],[data-testid^="file-thumbnail"],[data-testid="attachment-preview"],[data-testid="composer-file"],file-chip,.file-preview,.image-preview,.attachment-preview,.uploaded-file')].filter(isElementVisible);
+      if (cards.length) return cards.filter(x=>!cards.some(y=>x!==y && y.contains(x))).length;
+    }
     const previews = region.querySelectorAll([
       '[data-testid="composer-attachment"]',
       '[data-testid="attachment-preview"]',
@@ -772,6 +813,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
   }
   function composerIsUploading() {
     const region = findComposerRegion();
+    if (CURRENT_PROVIDER === "gemini" && region && [...region.querySelectorAll(
+      '[role="progressbar"], [aria-busy="true"], mat-progress-spinner, mat-spinner'
+    )].some(isElementVisible)) return true;
     return Boolean(region?.querySelector([
       '[data-testid*="upload-progress"]',
       '[data-testid*="attachment-loading"]',
@@ -951,7 +995,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
       }
       if (page.reason === "login_required") {
         if (CURRENT_PROVIDER === "gemini") {
-          throw new AdapterError(page.reason, "Gemini 登录未完成或被 Google 的内嵌浏览器保护拦截；请在网页内正常登录。画境不会绕过 Google 登录保护");
+          throw new AdapterError(page.reason, page.match
+            ? "检测到 Google 内嵌登录限制，任务未发送。请用顶部「Gemini 官网 ↗」手动聊天，官网登录不会同步到画境"
+            : "画境检测到 Gemini 登录入口，已暂停提交。请核实内置窗口的登录状态，或用「Gemini 官网 ↗」手动聊天");
         }
         throw new AdapterError(page.reason, "AI 页面未登录：请先登录该 AI 网站并保持登录状态");
       }
@@ -992,6 +1038,28 @@ function mirrorFallbackOrder(preferredMirrorId) {
       setter?.call(composer, text);
     } else {
       selectComposerContents(composer);
+      // Gemini 富文本编辑器可能已经从 insertText 收到 input。
+      // 若编辑结果已正确，避免再发送一遍带完整文本的合成事件。
+      if (CURRENT_PROVIDER === "gemini" && !isEmpty) {
+        let emitted = false;
+        const observed = () => { emitted = true; };
+        composer.addEventListener("input", observed, true);
+        try {
+          document.execCommand("insertText", false, text);
+        } catch {
+          // 检查实际编辑器内容，写入不确定时不再追加。
+        } finally {
+          composer.removeEventListener("input", observed, true);
+        }
+        const actual = normalizeTurnText(composerText(composer) || "");
+        if (actual !== normalizeTurnText(text)) {
+          throw new AdapterError("manual_action_required", "Gemini 编辑器中的文字与任务不符，已停止发送。请核对重复文字或残留草稿");
+        }
+        if (!emitted) composer.dispatchEvent(new InputEvent("input", {
+          bubbles: true, inputType: "insertText", data: text
+        }));
+        return;
+      }
       let inserted = false;
       try {
         if (isEmpty) {
@@ -1193,7 +1261,14 @@ function mirrorFallbackOrder(preferredMirrorId) {
         lastLogAt = elapsed;
         jsbDiagWrite("content", "waitUntil 等待中: " + tag + " (" + Math.round(elapsed / 1e3) + "s)", jsbDiagSnapshot());
       }
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise(resolve => {
+        if (typeof MutationObserver !== "function" || !document.body) return setTimeout(resolve,200);
+        let timer;
+        const finish=()=>{clearTimeout(timer);observer.disconnect();resolve();};
+        const observer=new MutationObserver(finish);
+        observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:["disabled","aria-busy","aria-disabled"]});
+        timer=setTimeout(finish,200);
+      });
     }
   }
   async function dropUploadImages(images) {
@@ -1237,7 +1312,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const region = findComposerRegion() || composer.parentElement;
     const countSeen = () => {
       const c = countComposerAttachments();
-      if (c > 0) return c;
+      if (ledger?.strict || c > 0 || (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini")) return c;
       return region ? region.querySelectorAll("img, [class*='attachment'], [class*='preview'], [class*='file']").length : 0;
     };
     const dispatchPaste = (transfer) => {
@@ -1276,22 +1351,36 @@ function mirrorFallbackOrder(preferredMirrorId) {
       } catch (e) {
         continue;
       }
-      dispatchPaste(transfer);
+      if (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini" && (
+        composer !== findComposer() || !composer.isConnected || normalizeTurnText(composerText(composer) || "")
+        || before !== index || composerIsUploading() || document.querySelector(stopSelector)
+      )) throw new AdapterError("manual_action_required", "Gemini 上传期间页面已变化，请核对原窗口");
+      if (ledger.strict && (before !== index || !composer.isConnected || composer!==findComposer() || ledger.cancelled?.()
+        || normalizeTurnText(composerText(composer) || ""))) {
+        throw new AdapterError("manual_action_required","上传期间草稿或附件变化，请检查原网页");
+      }
+      if (!dispatchPaste(transfer)) break;
       let appeared = false;
       try {
         await waitUntil(
-          () => countSeen() > before,
+          () => countSeen() > before && (ledger?.strict ? !composerIsUploading()
+            : typeof CURRENT_PROVIDER === "undefined" || CURRENT_PROVIDER !== "gemini" || !composerIsUploading()),
           2e4,
           new AdapterError("upload_failed", "粘贴后图片未出现"),
           `粘贴第${index + 1}张附件出现`
         );
         appeared = true;
       } catch (e) {}
+      if (!appeared && typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini") {
+        throw new AdapterError("manual_action_required", "不能确认 Gemini 已接收第 " + (index + 1) + " 张图。请检查原窗口，已停止补传和发送");
+      }
+      if (!appeared && ledger.strict) throw new AdapterError("manual_action_required","无法确认第 "+(index+1)+" 张图是否上传，已停止重复投递");
       if (!appeared) break;
       attached += 1;
       deliveredItems.push(images[index]);
+      ledger.progress?.(attached);
       // 连续粘贴之间留一点间隙，避免站点处理器丢事件
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await new Promise((resolve) => setTimeout(resolve, ledger.strict ? 50 : 150));
     }
     if (ledger?.markDelivered && deliveredItems.length > 0) ledger.markDelivered(deliveredItems);
     const remaining = ledger?.next?.() || images.slice(attached);
@@ -1312,7 +1401,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const region = findComposerRegion() || composer?.parentElement || null;
     const countSeen = () => {
       const c = countComposerAttachments();
-      if (c > 0) return c;
+      if (ledger?.strict || c > 0 || (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini")) return c;
       return region ? region.querySelectorAll("img, [class*='attachment'], [class*='preview'], [class*='file']").length : 0;
     };
     const waitForChatOpensUpload = CURRENT_PROVIDER === "chatopens" && !geminiMirrorUi;
@@ -1387,13 +1476,14 @@ function mirrorFallbackOrder(preferredMirrorId) {
     }
     if (resolvedInput) jsbDiagWrite("content", "uploadImages 已定位输入控件: " + resolvedInput.tagName + (resolvedInput.type ? "[" + resolvedInput.type + "]" : "") + (resolvedInput.accept ? " accept=" + resolvedInput.accept : ""), jsbDiagSnapshot());
     if (resolvedInput && typeof DataTransfer !== "undefined") {
-      let attached = false;
+      let attached = false, submittedFiles=false;
       try {
         const previousCount = countSeen();
         jsbDiagWrite("content", "uploadImages 招2: 设置 DataTransfer files (pre=" + previousCount + ")", jsbDiagSnapshot());
         const transfer = new DataTransfer();
         for (const image of images) transfer.items.add(decodeImage(image));
         resolvedInput.files = transfer.files;
+        submittedFiles=true;
         resolvedInput.dispatchEvent(new Event("input", { bubbles: true }));
         resolvedInput.dispatchEvent(new Event("change", { bubbles: true }));
         await waitUntil(
@@ -1415,6 +1505,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
         }
       }
       if (attached) return finishUpload();
+      if (ledger.strict && submittedFiles) throw new AdapterError("manual_action_required","附件已交给网页，但结果不明确。请检查原网页，避免重复上传");
     } else if (openedAttachmentMenu && typeof document !== "undefined" && typeof KeyboardEvent === "function") {
       try {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
@@ -1433,6 +1524,25 @@ function mirrorFallbackOrder(preferredMirrorId) {
     jsbDiagWrite("content", "uploadImages 三招均失败", { domSummary });
     throw new AdapterError("upload_failed", "三种模拟上传方式均失败；请确认 AI 输入区支持图片上传，或手动上传后重试");
   }
+  function surfacePreview(result,context,seen) {
+    if (!context?.projectId || !context.runId || !context.deliveryId) return;
+    const groups=result.imageGroups || [];
+    for (const [index,urls] of groups.entries()) {
+      if (index>=10 || seen.has(index)) continue;
+      const source=[...document.querySelectorAll("img")].find(el=>el.complete && el.naturalWidth>0
+        && !imageBelongsToUserTurn(el) && imageElementSources(el).some(url=>urls.includes(url)));
+      if(!source) continue;
+      seen.add(index);
+      try {
+        const c=document.createElement("canvas"), scale=Math.min(1,256/Math.max(source.naturalWidth,source.naturalHeight));
+        c.width=Math.max(1,Math.round(source.naturalWidth*scale));c.height=Math.max(1,Math.round(source.naturalHeight*scale));
+        c.getContext("2d").drawImage(source,0,0,c.width,c.height);
+        const preview=c.toDataURL("image/webp",.74);
+        void chrome.runtime.sendMessage({type:"HJ_PREVIEW",projectId:context.projectId,taskId:context.taskId,
+          runId:context.runId,deliveryId:context.deliveryId,index,total:groups.length,preview}).catch(()=>{});
+      } catch {} // Cross-origin images may only be usable through the normal file retrieval path.
+    }
+  }
   async function waitForCompletion(previousTurnCount, baselineGeneratedImageUrls, assertConversation, timeoutMs = globalThis.__jsbChatOpensPolicy?.completionTimeoutMs(CURRENT_PROVIDER) ?? 10 * 60 * 1000, requiresImageResult = false, context) {
     const started = Date.now();
     jsbDiagWrite("content", "waitForCompletion 开始 (timeoutMs=" + timeoutMs + ", requiresImage=" + requiresImageResult + ", prevTurn=" + previousTurnCount + ")", jsbDiagSnapshot());
@@ -1441,6 +1551,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
     let stableSinceMs = 0;
     let sawGeneration = false;
     let settledAt = 0;
+    const previewed=new Set();
+    let geminiReplyKey = "";
+    let geminiReplyChecks = 0;
     const captureTiming = context && typeof context === "object"
       ? (context.captureTiming && typeof context.captureTiming === "object" ? context.captureTiming : (context.captureTiming = {}))
       : null;
@@ -1466,12 +1579,37 @@ function mirrorFallbackOrder(preferredMirrorId) {
         throw error;
       }
       const turns = assistantTurns();
+      if (context?.projectId && Number.isInteger(context.previousUserTurnCount) && userTurns().length > context.previousUserTurnCount + 1)
+        throw new AdapterError("manual_action_required","出现另一轮提问，已停止自动关联，请核对原会话");
       const newTurns = resultTurns(previousTurnCount, context);
       const latest = newTurns.at(-1) ?? null;
       const result = extractResultsAfter(previousTurnCount, baselineGeneratedImageUrls, context);
       const signature = JSON.stringify(result.images.length ? result.imageGroups : result.responseText);
       const hasNewTurn = newTurns.length > 0;
       const isGenerating = Boolean(document.querySelector(stopSelector));
+      if (hasNewTurn && context?.projectId && result.images.length) surfacePreview(result,context,previewed);
+      // 只适用于当前任务的新回复。仅识别整句模板，生成中及已有图片时跳过。
+      if (CURRENT_PROVIDER === "gemini") {
+        const normalizeReply = value => String(value || "")
+          .replace(/\s+/gu, "")
+          .replace(/^Gemini(?:说|回答|said)?[：:]?/iu, "")
+          .replace(/[，,。.!！]/gu, "");
+        const isCannedReply = value => /^(?:我只是一个语言模型(?:无法提供这方面的帮助|理解不了这个问题因此没法帮上忙)|由于程序代码的局限我没法办到)$/u.test(value);
+        const reply = normalizeReply(result.responseText);
+        const eligible = hasNewTurn && !isGenerating && !result.images.length && !result.pendingImageCount
+          && isCannedReply(reply) && !normalizeReply(context?.prompt).includes(reply);
+        if (!eligible) {
+          geminiReplyKey = "";
+          geminiReplyChecks = 0;
+        } else {
+          geminiReplyChecks = reply === geminiReplyKey ? geminiReplyChecks + 1 : 1;
+          geminiReplyKey = reply;
+          if (geminiReplyChecks >= 9) {
+            throw new AdapterError("manual_action_required",
+              "Gemini 已返回疑似模板拒答，已停止等待。请查看原会话，并用同账号在官网新对话中测试。画境未自动重发");
+          }
+        }
+      }
       if (isGenerating) {
         sawGeneration = true;
         settledAt = 0;
@@ -1514,11 +1652,13 @@ function mirrorFallbackOrder(preferredMirrorId) {
           stableSinceMs = Date.now();
         }
         // 图片生成结果通常会在文字/工具状态之后才挂到 DOM。生成过时多等一会，避免只回传“正在分析”。
-        const requiredStableChecks = hasGeneratedImage
+        // Only accelerate decoded, settled replies with a verified new turn. Never accept a pending image.
+        const fastReady = context?.projectId && hasNewTurn && hasGeneratedImage && !isGenerating && !result.pendingImageCount;
+        const requiredStableChecks = fastReady ? (CURRENT_PROVIDER==="chatopens"?2:5) : hasGeneratedImage
           ? (isGenerating ? 6 : CURRENT_PROVIDER === "chatopens" ? 2 : 20)
           : sawGeneration ? 24 : 16;
         const textGraceOver = !requiresImageResult || hasGeneratedImage || settledAt && Date.now() - settledAt >= 90000;
-        if (stableChecks >= requiredStableChecks && textGraceOver) {
+        if (stableChecks >= requiredStableChecks && textGraceOver && !result.pendingImageCount) {
           const stableAtMs = Date.now();
           const stableWaitMs = Math.max(0, stableAtMs - (stableSinceMs || stableAtMs));
           if (captureTiming) {
@@ -1553,7 +1693,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     if (!hasRequiredSalvageImage) {
       const responseText = String(salvage.responseText || "").trim();
       const excerpt = responseText.slice(0, 500);
-      jsbDiagWrite("content", "waitForCompletion 严格图片结果缺失", { text: excerpt });
+      jsbDiagWrite("content", "waitForCompletion 严格图片结果缺失", { length:responseText.length });
       throw new AdapterError("result_capture_failed", "等待超时仍未找到所需图片，已停止自动重新提交"
         + (excerpt ? "；AI 回复文字节选：" + excerpt : "；可回到原对话回收已有结果"));
     }
@@ -1690,6 +1830,20 @@ function mirrorFallbackOrder(preferredMirrorId) {
     return count;
   }
   function submissionEvidence(previousUserTurnCount, previousConversationTurnCount, previousAssistantTurnCount, generationActiveBeforeSend, composer, initialPrompt, initialUrl, initialAttachmentCount, initialPromptOccurrences, chatOpensUi = CURRENT_PROVIDER === "chatopens") {
+    if (CURRENT_PROVIDER === "gemini") {
+      // 输入框清空、附件消失或页面重新渲染都不能单独证明消息已提交。
+      const turns = userTurns();
+      if (turns.length !== previousUserTurnCount + 1) return false;
+      const bubble = turns.at(-1);
+      if (bubble && initialPrompt) {
+        const actual = normalizeTurnText((bubble.querySelector?.(".query-text") || bubble).innerText || "");
+        const one = normalizeTurnText(initialPrompt);
+        if (one && (actual.includes(one + " " + one) || actual.includes(one + one))) {
+          throw new AdapterError("manual_action_required", "本轮 Gemini 提问疑似重复，请检查原会话。画境不会补发");
+        }
+      }
+      return submittedTurnIsStillVisible(previousUserTurnCount, initialPrompt || "");
+    }
     if (chatOpensUi) {
       const turns = userTurns();
       const promptText = normalizeTurnText(initialPrompt || "");
@@ -1742,6 +1896,14 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const generationActiveBeforeSend = Boolean(document.querySelector(stopSelector));
     let attempted = false;
     const button = findSendButton();
+    if (CURRENT_PROVIDER === "gemini") {
+      const live = findComposer();
+      if (!button || button.disabled || button.getAttribute("aria-disabled") === "true"
+        || generationActiveBeforeSend || composerIsUploading() || !live || !live.isConnected
+        || normalizeTurnText(composerText(live) || "") !== normalizeTurnText(prompt || "")) {
+        throw new AdapterError("manual_action_required", "Gemini 发送条件已变化，未点击发送。请检查草稿、附件及生成状态");
+      }
+    }
     // v0.3.26：发送前记录按钮信息，便于判断点击是否命中
     jsbDiagWrite("content", "sendComposer 开始，发送按钮: " + (button ? button.tagName + (button.getAttribute("aria-label") ? " aria=" + button.getAttribute("aria-label") : "") + " disabled=" + button.disabled + " aria-disabled=" + button.getAttribute("aria-disabled") : "未找到") + " url=" + initialUrl, jsbDiagSnapshot());
     if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true") {
@@ -1753,7 +1915,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
       }
     }
     // 没找到可点击发送按钮时才使用 Enter。避免页面其实已经收到消息，但 DOM 选择器没跟上时重复发送。
-    if (!attempted) {
+    if (button && !attempted) throw new AdapterError("manual_action_required","发送按钮尚未就绪，已暂停");
+    if (!attempted && CURRENT_PROVIDER !== "gemini") {
       try {
         dispatchEnterToComposer(composer);
         attempted = true;
@@ -1764,7 +1927,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
       throw new AdapterError("selector_missing", "没有找到可用的发送方式");
     }
     jsbDiagWrite("content", "sendComposer 已执行" + (button ? "点击" : "回车") + "，等待提交确认", jsbDiagSnapshot());
-    const confirmTimeoutMs = globalThis.__jsbChatOpensPolicy?.submissionConfirmTimeoutMs?.(CURRENT_PROVIDER)
+    const confirmTimeoutMs = CURRENT_PROVIDER === "gemini" ? 15000
+      : globalThis.__jsbChatOpensPolicy?.submissionConfirmTimeoutMs?.(CURRENT_PROVIDER)
       ?? (chatOpensUi ? 15e3 : 6e3);
     let confirmed = await waitForSubmissionEvidence(
       sendStartUserTurnCount,
@@ -1780,7 +1944,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
       confirmTimeoutMs
     );
     jsbDiagWrite("content", "sendComposer 确认结果: " + confirmed, jsbDiagSnapshot());
-    if (!confirmed && !chatOpensUi && globalThis.__jsbChatOpensPolicy?.shouldRetryWithEnter({
+    if (!confirmed && CURRENT_PROVIDER !== "gemini" && !chatOpensUi && !attempted && globalThis.__jsbChatOpensPolicy?.shouldRetryWithEnter({
       prompt,
       composerText: composerText(findComposer() || composer),
       initialAttachmentCount,
@@ -1813,7 +1977,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
   // 后台据此判断「要图却只回文字」，在任务卡上给出明确提示，而不是静默算完成。
   async function serializeTaskResult(result, projectId, taskId, imageResultExpected = false, cache = new Map(), deliveryId) {
     const groups = deliveryPolicy.mergeImageGroups(result.imageGroups || result.images.map((url) => [url]));
-    const images = await deliveryPolicy.mapLimit(groups, 2, async (urls) => {
+    const obtain = async (urls) => {
       for (const url of urls) if (cache.has(url)) return cache.get(url);
       let lastError;
       for (const url of urls) {
@@ -1833,12 +1997,37 @@ function mirrorFallbackOrder(preferredMirrorId) {
           canvas.width = source.naturalWidth; canvas.height = source.naturalHeight;
           canvas.getContext("2d").drawImage(source, 0, 0);
           const dataUrl = canvas.toDataURL("image/png");
-          const image = { base64: dataUrl.split(",")[1], mimeType: "image/png" };
+          const image = { base64: dataUrl.split(",")[1], mimeType: "image/png", sourceKind:"pixels" };
           if (image.base64) { for (const url of urls) cache.set(url, image); return image; }
         }
       } catch {}
       throw lastError || new AdapterError("image_download_failed", "图片地址不可读");
+    };
+    const stage = async (urls,index)=>{
+      if (!cache.transferRun || groups.length>32 || !deliveryId) return obtain(urls);
+      const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(urls)));
+      const source=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+      const meta={type:"HJ_STAGE",projectId,taskId,deliveryId,runId:cache.transferRun,source,index,total:groups.length};
+      const prev=await chrome.runtime.sendMessage(meta);
+      if(prev?.error)throw new AdapterError("manual_action_required","回传来源或暂存区发生变化，请核对会话");
+      if(prev?.part)return prev.part;
+      if(prev?.unsupported || !prev)return obtain(urls);
+      const image=await obtain(urls);
+      const next=await chrome.runtime.sendMessage({...meta,image});
+      if(!next?.part)throw new AdapterError("image_download_failed","第 "+(index+1)+" 张图暂存校验失败，请仅重试回传");
+      for(const url of urls)cache.delete(url);
+      return next.part;
+    };
+    // Drain both workers even on a broken middle image. A retry only needs the missing slots.
+    const failures=[];
+    const images = await deliveryPolicy.mapLimit(groups, 2, async (urls,index)=>{
+      try { return await stage(urls,index); }
+      catch(error) { failures.push({index,error}); return null; }
     });
+    if (failures.length) {
+      if(!cache.transferRun) throw failures[0].error;
+      throw new AdapterError("image_download_failed","第 "+failures.map(f=>f.index+1).join("、")+" 张取图失败。请保留网页，仅重试图片回传");
+    }
     // One unavailable image must not silently turn a multi-image result into success.
     return { images, responseText: result.responseText, imageResultExpected: Boolean(imageResultExpected) };
   }
@@ -2022,13 +2211,18 @@ function mirrorFallbackOrder(preferredMirrorId) {
       baselineAssistantIds: assistantTurns().map(turnIdentity).filter(Boolean),
       baselineUserIds: userTurns().map(turnIdentity).filter(Boolean),
       prompt: input.prompt,
+      projectId:input.projectId,
+      previousUserTurnCount,
       taskId: input.taskId,
       runId: input.runId,
       deliveryId: input.deliveryId,
       chatOpensUi: CURRENT_PROVIDER === "chatopens" && !geminiMirrorUi,
       captureTiming: {}
     };
-    const requiresImageResult = deliveryPolicy.expectsImage(input.prompt, input.images.length > 0);
+    const officialGemini = CURRENT_PROVIDER === "gemini";
+    const requiresImageResult = officialGemini && input.geminiOutput === "text" ? false
+      : officialGemini && input.geminiOutput === "image" ? true
+      : deliveryPolicy.expectsImage(input.prompt, input.images.length > 0);
     resultContext.requiresImageResult = requiresImageResult;
     resultContext.strictImageResult = CURRENT_PROVIDER === "chatopens"
       ? deliveryPolicy.expectsImage(input.prompt, false)
@@ -2044,7 +2238,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
       const isStaleDraft = typeof isStalePromptEnhancerDraft === "function"
         ? isStalePromptEnhancerDraft(existingPrompt)
         : (existingPrompt.startsWith("你是专业的 AI 生图提示词编辑器。") && existingPrompt.includes("--- 待改写原始提示词开始 ---"));
-      if (existingPrompt && isStaleDraft
+      if (!input.transfer && existingPrompt && isStaleDraft
         && countComposerAttachments() === 0
         && !chatOpensUploadInProgress()) {
         jsbDiagWrite("content", "检测到残留的提示词增强草稿，自动清空后继续执行正常任务");
@@ -2061,8 +2255,34 @@ function mirrorFallbackOrder(preferredMirrorId) {
       }
     }
     jsbDiagWrite("content", "submitTask 页面就绪，开始上传图片", jsbDiagSnapshot());
+    if (officialGemini) {
+      const live = findComposer();
+      if (!live || !live.isConnected || normalizeTurnText(composerText(live) || "")
+        || composerIsUploading() || countComposerAttachments() || document.querySelector(stopSelector)) {
+        throw new AdapterError("manual_action_required", "Gemini 输入区非空、正在生成或尚未就绪，请先检查原窗口。未上传或发送");
+      }
+    }
     const uploadLedger = createUploadDeliveryLedger(input.images);
+    const uploadStarted=Date.now();
+    const step = (phase,count)=> {
+      if (input.transfer) void chrome.runtime.sendMessage({type:"HJ_TRANSFER_PROGRESS",phase,count,total:input.images.length,
+        projectId:input.projectId,taskId:input.taskId,runId:input.runId,ms:Date.now()-uploadStarted}).catch(()=>{});
+    };
+    if (input.transfer) {
+      const current=findComposer();
+      if (!current?.isConnected || countComposerAttachments() || composerIsUploading() || document.querySelector(stopSelector)
+        || normalizeTurnText(composerText(current)||""))
+        throw new AdapterError("manual_action_required","页面正在处理其他内容或已有草稿，未上传附件");
+      uploadLedger.strict=true;
+      uploadLedger.cancelled=()=>activeDeliveries.get(input.projectId+":"+input.taskId)?.cancelled;
+      uploadLedger.progress=count=>step("upload",count);
+    }
     await uploadImages(page.fileInput, input.images, uploadLedger, input.uiAdapterProfile);
+    if (input.transfer && input.images.length) {
+      await waitUntil(()=>countComposerAttachments()===input.images.length && !composerIsUploading(),30000,
+        new AdapterError("manual_action_required","未能逐项确认所有参考图，已停止发送"),"核实参考图");
+      step("upload",input.images.length);
+    }
     // 参考图上传完成后再做图片基线，避免把用户上传的参考图当成 AI 生成结果。
     const baselineGeneratedImageUrls = captureGeneratedImageCandidateUrls();
     assertExpectedConversation(input.expectedConversationUrl);
@@ -2070,6 +2290,12 @@ function mirrorFallbackOrder(preferredMirrorId) {
     let composer = geminiMirrorUi || chatOpensWorkUi
       ? findComposer()
       : chatOpensChatUi ? findComposer() || page.composer : page.composer;
+    if (officialGemini) {
+      composer = findComposer();
+      if (!composer?.isConnected || normalizeTurnText(composerText(composer) || "")) {
+        throw new AdapterError("manual_action_required", "Gemini 上传后输入区已变化，请核对原窗口。未覆盖已有草稿");
+      }
+    }
     if ((geminiMirrorUi || chatOpensWorkUi) && !composer) {
       throw new AdapterError("composer_not_ready", chatOpensWorkUi
         ? "ChatOpens GPT 工作模式参考图已上传，但当前输入框已变化；未发送任务"
@@ -2091,6 +2317,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
         );
       }
     }
+    if (input.transfer && !chatOpensChatUi && normalizeTurnText(composerText(findComposer())||""))
+      throw new AdapterError("manual_action_required","上传后检测到已有文字，未覆盖网页草稿");
     if (!chatOpensChatUi || normalizeTurnText(composerText(composer) || "") !== requestedChatOpensPrompt) {
       setComposerText(composer, input.prompt);
     }
@@ -2108,6 +2336,13 @@ function mirrorFallbackOrder(preferredMirrorId) {
       () => {
         const sendButton2 = findSendButton();
         const hasEnabledButton = Boolean(sendButton2 && !sendButton2.disabled && sendButton2.getAttribute("aria-disabled") !== "true");
+        if (officialGemini) {
+          const live = findComposer();
+          return hasEnabledButton && live?.isConnected && !composerIsUploading()
+            && !document.querySelector(stopSelector)
+            && normalizeTurnText(composerText(live) || "") === normalizeTurnText(input.prompt || "")
+            && countComposerAttachments() === input.images.length;
+        }
         const currentComposer = geminiMirrorUi || chatOpensWorkUi || chatOpensChatUi ? findComposer() || composer : page.composer;
         const hasContent = Boolean(normalizeTurnText(composerText(currentComposer))) || countComposerAttachments() > 0;
         const hasAllWorkReferences = !chatOpensWorkUi || countComposerAttachments() >= input.images.length;
@@ -2141,11 +2376,22 @@ function mirrorFallbackOrder(preferredMirrorId) {
         );
       }
     }
-    if (chatOpensChatUi && typeof setTimeout === "function") {
+    if ((officialGemini || chatOpensChatUi) && typeof setTimeout === "function") {
       await new Promise((resolve) => setTimeout(resolve, 350));
     }
+    if (officialGemini && (countComposerAttachments() !== input.images.length || userTurns().length !== previousUserTurnCount)) {
+      throw new AdapterError("manual_action_required", "Gemini 附件或提问轮次已经变化，已停止发送");
+    }
+    if (input.transfer) {
+      const live=findComposer();
+      if (!live?.isConnected || normalizeTurnText(composerText(live)||"")!==normalizeTurnText(input.prompt||"")
+        || countComposerAttachments()!==input.images.length || composerIsUploading() || document.querySelector(stopSelector)
+        || userTurns().length!==previousUserTurnCount || activeDeliveries.get(input.projectId+":"+input.taskId)?.cancelled)
+        throw new AdapterError("manual_action_required","发送前正文、轮次、附件或任务已变化，已停止发送");
+    }
     jsbDiagWrite("content", "submitTask 发送按钮就绪，执行发送", jsbDiagSnapshot());
-    await sendComposer(previousUserTurnCount, previousConversationTurnCount, geminiMirrorUi || chatOpensWorkUi || chatOpensChatUi ? findComposer() || composer : page.composer, input.prompt, CURRENT_PROVIDER === "chatopens" && !geminiMirrorUi);
+    await sendComposer(previousUserTurnCount, previousConversationTurnCount, officialGemini || geminiMirrorUi || chatOpensWorkUi || chatOpensChatUi ? findComposer() || composer : page.composer, input.prompt, CURRENT_PROVIDER === "chatopens" && !geminiMirrorUi);
+    step("sent",input.images.length);
     jsbDiagWrite("content", "submitTask 已发送，等待 AI 生成结果", jsbDiagSnapshot());
     const submittedUser = resultBoundary(resultContext);
     resultContext.submittedUserId = submittedUser ? turnIdentity(submittedUser) : "";
@@ -2626,6 +2872,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     // 并且一直保留在 Map 中直到流水线真正退出。
     const controller = new AbortController();
     const state = { message, cache: new Map(), busy: false, conversationUrl: location.href, cancelled: false, signal: controller.signal };
+    if (message.runId) state.cache.transferRun=message.runId;
     activeDeliveries.set(key, state);
     try {
       state.result = await generate();
@@ -2766,6 +3013,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
       void runResultPipeline({ projectId: message.projectId, taskId: message.taskId, runId: message.runId, deliveryId }, () => submitTask({
         projectId: message.projectId, taskId: message.taskId, runId: message.runId, deliveryId,
         prompt: message.prompt, images: message.images, expectedConversationUrl: message.expectedConversationUrl,
+        geminiOutput: message.geminiOutput, transfer:message.transfer === true,
         uiAdapterProfile: message.uiAdapterProfile
       }));
       return true;

@@ -788,7 +788,7 @@ test('background test runs require a trusted sender, skip focus, and retain the 
   assert.match(backgroundSource, /if \(!agentTestRun\) \{\s*try \{\s*await chrome\.tabs\.update\(mapped\.tabId, \{ active: true \}\);/);
   assert.match(backgroundSource, /sendWithCurrentChatOpensAdapter\(tabs, scripting, tabId, message, \{ allowResend = true, onSubmitAttempt \} = \{\}/);
   assert.match(backgroundSource, /if \(!allowResend\) throw new Error/);
-  assert.match(backgroundSource, /sendWithCurrentChatOpensAdapter\(chrome\.tabs, chrome\.scripting, mapped\.tabId, message, \{\s*allowResend: !agentTestRun,\s*onSubmitAttempt: agentTestRun \? \(\) => agentTestSubmissionStates\.set\(key, "submitted"\) : undefined\s*\}\)/);
+  assert.match(backgroundSource, /sendWithCurrentChatOpensAdapter\(chrome\.tabs, chrome\.scripting, mapped\.tabId, message, \{\s*allowResend: !agentTestRun && !officialGemini,\s*onSubmitAttempt: agentTestRun \? \(\) => agentTestSubmissionStates\.set\(key, "submitted"\) : undefined\s*\}\)/);
   assert.match(backgroundSource, /pendingScopes\.get\(key\)\?\.agentTest === true \? "non-recoverable"/);
   assert.match(backgroundSource, /scope\?\.agentTest !== true && classifyTaskError\(message\.reason, message\) === "recoverable"/);
   const runStart = backgroundSource.indexOf('if (message.type === "RUN_TASK")');

@@ -1,0 +1,19 @@
+:root { color-scheme: dark; font: 14px/1.55 system-ui,sans-serif; background: #101722; color:#e4eefb }
+body { margin:16px }
+header { font-size:17px; letter-spacing:.03em }
+b { color:#80d4fc }
+section,footer { padding:14px; border:1px solid #344661; border-radius:13px; background:#192333; margin:12px 0 }
+h2 { font-size:15px; margin:14px 0 8px }
+p { color:#b4c9df; margin:8px 0 }
+select,textarea,button { box-sizing:border-box; border:1px solid #415776; color: inherit; border-radius:7px; padding:8px; font:inherit; background:#101a2a; margin:6px 0 }
+textarea, select { width:100%; resize:vertical }
+button { cursor:pointer; padding:8px 12px }
+button:hover { border-color:#7cc8f8 }
+button:disabled { cursor:wait; opacity:.5 }
+.primary { color:#07192f; background:#86cdff; font-weight:600 }
+.row,.gallery { display:flex; flex-wrap:wrap; gap:6px }
+img { width:60px; height:60px; object-fit:contain; background:#111a26; border-radius:6px }
+label { display:block; margin:6px 0 }
+blockquote { border-left:3px solid #75befb; margin:8px 0; padding-left:10px; overflow-wrap:anywhere; max-height:100px; overflow:auto }
+footer { position:sticky; bottom:6px; color:#b3f3e0; background:#10332f; overflow-wrap:anywhere }
+footer.warn { background:#472819; color:#ffe3b5 }

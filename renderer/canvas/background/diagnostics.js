@@ -74,14 +74,21 @@ function returnTraceFromBackgroundDiagnostic(src, msg, data) {
   return null;
 }
 
+function scrubDiagnosticText(value) {
+  return value.replace(/https?:\/\/[^\s"']+/gi, "[站点地址]").replace(/data:[^\s]+/gi, "[数据]");
+}
+
 function safeDiagnosticValue(value, depth = 0) {
   if (value == null || typeof value === "number" || typeof value === "boolean") return value;
-  if (typeof value === "string") return value.slice(0, 500);
+  if (typeof value === "string") return scrubDiagnosticText(value).slice(0, 500);
   if (depth >= 2) return "[truncated]";
   if (Array.isArray(value)) return value.slice(0, 20).map((item) => safeDiagnosticValue(item, depth + 1));
   if (typeof value === "object") {
     const result = {};
-    for (const key of Object.keys(value).slice(0, 30)) result[key] = safeDiagnosticValue(value[key], depth + 1);
+    for (const key of Object.keys(value).slice(0, 30)) {
+      if (/url|cookie|token|credential|account|authorization|base64|prompt$|responseText|^text$|^html$|^content$|^title$/i.test(key)) continue;
+      result[key] = safeDiagnosticValue(value[key], depth + 1);
+    }
     return result;
   }
   return String(value).slice(0, 500);
@@ -111,7 +118,7 @@ export function jsbDiagWrite(src, msg, data) {
   buffer.push({
     t: new Date().toLocaleTimeString("zh-CN", { hour12: false }) + "." + String(Date.now() % 1e3).padStart(3, "0"),
     src: String(src || "").slice(0, 40),
-    msg: String(msg || "").slice(0, 240),
+    msg: scrubDiagnosticText(String(msg || "")).slice(0, 240),
     data: safeDiagnosticValue(data ?? null)
   });
   if (!flushTimer) flushTimer = setTimeout(flushDiagnostics, FLUSH_DELAY_MS);

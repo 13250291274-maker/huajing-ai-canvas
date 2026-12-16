@@ -774,6 +774,57 @@ function emitBackgroundEvent(channel, ...args) {
   if (backgroundWindow && !backgroundWindow.isDestroyed()) backgroundWindow.webContents.send(channel, ...args);
 }
 
+// 与内置 Gemini 共用分区。仅用于已登录后的手动纯文本对照，不注册 DesktopTabs。
+let geminiComparison = null;
+function openGeminiComparison() {
+  if (geminiComparison && !geminiComparison.isDestroyed()) {
+    focusWindow(geminiComparison);
+    return;
+  }
+  const win = new BrowserWindow({
+    title: 'Gemini 对照窗口 · 无画境脚本 · 仅手动测试',
+    width: 1280, height: 900, show: true,
+    webPreferences: {
+      partition: AI_PROVIDER_PARTITIONS.gemini,
+      contextIsolation: true, sandbox: true, nodeIntegration: false,
+      webSecurity: true, backgroundThrottling: false
+    }
+  });
+  geminiComparison = win;
+  win.setMenu(null);
+  win.on('page-title-updated', event => event.preventDefault());
+  win.once('closed', () => {
+    if (geminiComparison === win) geminiComparison = null;
+    quitWhenNoUserWindowsRemain();
+  });
+  const page = win.webContents;
+  let warned = false;
+  const notice = message => {
+    if (warned || win.isDestroyed()) return;
+    warned = true;
+    void dialog.showMessageBox(win, { type: 'info', message, buttons: ['知道了'] })
+      .catch(() => {});
+  };
+  const protect = (event, url, _inPlace, mainFrame) => {
+    if (event.isMainFrame === false || mainFrame === false) return;
+    const target = event.url || url;
+    if (providerIdForUrl(target) === 'gemini') return;
+    event.preventDefault();
+    notice('对照窗口只允许 Gemini 官网主页面，不用于登录或打开外链。没有有效的内置登录时，请改用系统浏览器。');
+  };
+  page.on('will-navigate', protect);
+  page.on('will-redirect', protect);
+  page.on('will-attach-webview', event => event.preventDefault());
+  page.setWindowOpenHandler(() => {
+    notice('对照窗口不允许弹窗。请在已登录状态下测试纯文字。');
+    return { action: 'deny' };
+  });
+  void win.loadURL('https://gemini.google.com/app').catch(error => {
+    const code = Number.isInteger(error?.errno) ? String(error.errno) : '未知';
+    notice('对照窗口未能加载 Gemini，错误编号 ' + code + '。请核对内置登录状态及网络。');
+  });
+}
+
 function buildApplicationMenu() {
   const taskMenu = [...contextMenuItems.values()].map((item) => ({
     label: item.title,
@@ -784,6 +835,7 @@ function buildApplicationMenu() {
       label: '文件',
       submenu: [
         { label: '打开画布', click: () => createCanvasWindow() },
+        { label: 'Gemini 对照窗口（无画境脚本）', click: openGeminiComparison },
         { type: 'separator' },
         { role: 'quit', label: '退出' }
       ]
@@ -821,7 +873,46 @@ function handleChannel(channel, handler) {
   });
 }
 
+let geminiBridge;
+async function handleGeminiBrowser(event, action, data) {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('仅允许本地主页面');
+  if (action === 'decision') {
+    assertCanvasSender(event);
+    if (!isCanvasUrl(event.senderFrame.url) || !geminiBridge) throw new Error('任务未就绪');
+    if (data.approved !== true) return geminiBridge.tasks.reject(data.id);
+    geminiBridge.tasks.approve(data.id);
+    return;
+  }
+  assertBackgroundSender(event);
+  if (action === 'open') {
+    const { conversation } = require('./platform/gemini-tasks');
+    await shell.openExternal(conversation(data.target));
+    return { opened: true };
+  }
+  if (action === 'revoke') {
+    geminiBridge?.tasks.revoke(data.key, data.runId);
+    return;
+  }
+  if (action !== 'prepare') throw new Error('不支持的联动操作');
+  if (!geminiBridge) {
+    geminiBridge = require('./platform/gemini-pipe').createBridge(message =>
+      sendToBackground(message, { id: 'jsb-desktop', geminiBrowser: true }));
+  }
+  await geminiBridge.start();
+  const id = geminiBridge.tasks.prepare(data);
+  try {
+    const { prompt, images, mode, target } = data;
+    const response = await sendToCanvas({ type: 'GEMINI_BROWSER_PREVIEW', id, prompt, images, mode, target },
+      { id: 'jsb-desktop', geminiBrowser: true });
+    if (!response?.displayed) throw new Error('画布未显示任务预览，请打开主画布');
+  } catch (error) {
+    geminiBridge.tasks.revoke(data.key, data.runId);
+    throw error;
+  }
+}
+
 function registerIpc() {
+  handleChannel('jsb:gemini-browser', handleGeminiBrowser);
   handleChannel('jsb:open-chatopens', (event) => {
     assertCanvasSender(event);
     return tabs.api.create({ url: DEFAULT_CHATOPENS_URL, active: true });
@@ -1331,7 +1422,7 @@ if (!hasSingleInstanceLock) {
     event.preventDefault();
     if (shutdownInProgress) return;
     shutdownInProgress = true;
-    const bridges = [photoshopBridge, agentTestBridge].filter(Boolean);
+    const bridges = [photoshopBridge, agentTestBridge, geminiBridge].filter(Boolean);
     void (async () => {
       try {
         await workbenchExportSink.shutdown();

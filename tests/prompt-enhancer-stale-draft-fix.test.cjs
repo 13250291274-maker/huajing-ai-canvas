@@ -45,6 +45,7 @@ test("setComposerText uses execCommand('delete') and deleteContentBackward when 
     dispatchEvent(evt) { events.push(evt); },
   };
   const ctx = {
+    CURRENT_PROVIDER: "chatopens",
     HTMLTextAreaElement: function HTMLTextAreaElement() {},
     HTMLInputElement: function HTMLInputElement() {},
     InputEvent: FakeInputEvent,

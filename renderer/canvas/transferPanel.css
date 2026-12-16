@@ -1,0 +1,18 @@
+.hj-modal{width:min(580px,89vw);max-height:82vh;overflow:auto;color:#e6f0fb;background:#152030;border:1px solid #3b526e;border-radius:16px;padding:20px;font:14px/1.7 system-ui;box-shadow:0 16px 54px #0007}
+.hj-modal::backdrop{background:#07101b88}
+.hj-row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:8px 0}
+.hj-modal img{width:72px;height:68px;object-fit:contain;border-radius:7px;background:#0d141e}
+.hj-modal .hj-log img{width:46%;height:auto;margin:4px}
+.hj-card{background:#202e42;padding:9px;border-radius:10px}
+.hj-modal small{color:#afc3da}
+.hj-modal input,.hj-modal textarea,.hj-modal select,.hj-btn{font:inherit;color:inherit;background:#24364c;border:1px solid #526b87;border-radius:7px;padding:6px}
+.hj-modal textarea{width:100%;box-sizing:border-box}
+.hj-btn{font-size:12px;color:#d5eaff;cursor:pointer;padding:4px 8px}
+.hj-btn:hover{border-color:#7fc5ff;background:#2a5076}
+.hj-progress{color:#93e7c8;max-width:175px;white-space:normal}
+.hj-progress[hidden]{display:none}
+.hj-recipe{margin-inline-start:5px;font-size:11px;flex-shrink:0}
+img.hj-sample,.hj-modal img.hj-sample{width:min(46%,225px);height:142px;object-fit:contain;vertical-align:top;margin:2px;border-radius:8px;background:#243449}
+.jsb-pl-card img.hj-sample{width:68px;height:46px;float:right}
+.hj-compare{display:grid;grid-template-columns:1fr 1fr;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.hj-modal .hj-compare img.hj-sample{width:100%}

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>画境 · 官网联动</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header><b>画境</b>　Gemini 官网联动</header>
+<p id="connection">正在核对当前标签页</p>
+<section>
+<label for="jobs">桌面画境已确认的任务</label>
+<select id="jobs"><option value="">选择与画布一致的编号</option></select>
+<div class="row"><button id="reload">刷新列表</button><button id="claim" class="primary">确认标签与任务</button></div>
+</section>
+<section id="draft" hidden>
+<h2>1　检查草稿</h2>
+<p id="summary"></p>
+<textarea id="prompt" readonly rows="4"></textarea>
+<div id="refs" class="gallery"></div>
+<p>可点击缩略图保存附件。请只补缺少的图片。</p>
+<div class="row"><button id="copy">复制文字</button><button id="fill">填入官网</button><button id="check">核对草稿</button></div>
+<h2>2　在官网亲自发送</h2>
+<p>确认所有附件已上传、文字正确后，在原标签页点击发送。请等回复结束，再继续。</p>
+<button id="read" class="primary">读取本轮提问与回复</button>
+<div id="result" hidden>
+<h2>3　确认回传内容</h2>
+<blockquote id="question"></blockquote>
+<label id="textLabel" for="reply">本轮文字，可在网页选中部分后重新读取</label>
+<textarea id="reply" rows="5" readonly></textarea>
+<div id="imageArea" hidden>
+<p>将自动抓取本轮生成图片；如未抓到或需更高质量原图，可在官网下载后从下方手动选择文件替换。</p>
+<input type="file" id="images" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
+<div id="previews" class="gallery"></div>
+</div>
+<label><input type="checkbox" id="confirmed"><span id="confirmText"></span></label>
+<button id="commit" class="primary">确认并回传画境</button>
+</div>
+<button id="cancel">取消联动</button>
+</section>
+<footer role="status" id="status">请在官网使用扩展，不会自动发送。</footer>
+<script src="page.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>

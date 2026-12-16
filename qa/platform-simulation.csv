@@ -1,0 +1,15 @@
+﻿模式,模拟域名,1图粘贴ms,5图粘贴ms,10图粘贴ms,检测1/5/10附件数,缺最后1图,三图第二张失败后,实网
+chatopens,www.chatopens.com,209,307,591,1/5/10,已阻止,仅补第2张,未测
+chatopensWork,www.chatopens.com,151,303,608,1/5/10,已阻止,仅补第2张,未测
+geminiMirror,www.chatopens.com,121,301,607,1/5/10,已阻止,仅补第2张,未测
+chatopens,www.chatopens.ai,184,310,582,1/5/10,已阻止,仅补第2张,未测
+chatopensWork,www.chatopens.ai,181,299,582,1/5/10,已阻止,仅补第2张,未测
+geminiMirror,www.chatopens.ai,162,298,581,1/5/10,已阻止,仅补第2张,未测
+chatopens,www.chatopens.net,130,287,599,1/5/10,已阻止,仅补第2张,未测
+chatopensWork,www.chatopens.net,115,289,598,1/5/10,已阻止,仅补第2张,未测
+geminiMirror,www.chatopens.net,97,289,601,1/5/10,已阻止,仅补第2张,未测
+chatopens,www.chatopens.vip,135,290,575,1/5/10,已阻止,仅补第2张,未测
+chatopensWork,www.chatopens.vip,119,292,577,1/5/10,已阻止,仅补第2张,未测
+geminiMirror,www.chatopens.vip,96,294,577,1/5/10,已阻止,仅补第2张,未测
+chatgpt,chatgpt.com,98,286,602,1/5/10,已阻止,仅补第2张,未测
+gemini,gemini.google.com,80,306,620,1/5/10,已阻止,仅补第2张,未测

@@ -1,0 +1,15 @@
+﻿模式,模拟域名,1图粘贴ms,5图粘贴ms,10图粘贴ms,检测1/5/10附件数,缺最后1图,三图第二张失败后,实网
+chatopens,www.chatopens.com,303,813,1591,2/10/20,未测,未测,未测
+chatopensWork,www.chatopens.com,238,812,1580,1/5/10,未测,未测,未测
+geminiMirror,www.chatopens.com,223,893,1607,1/5/10,未测,未测,未测
+chatopens,www.chatopens.ai,234,788,1574,2/10/20,未测,未测,未测
+chatopensWork,www.chatopens.ai,221,789,1560,1/5/10,未测,未测,未测
+geminiMirror,www.chatopens.ai,206,791,1563,1/5/10,未测,未测,未测
+chatopens,www.chatopens.net,256,787,1654,2/10/20,未测,未测,未测
+chatopensWork,www.chatopens.net,223,791,1641,1/5/10,未测,未测,未测
+geminiMirror,www.chatopens.net,196,789,1632,1/5/10,未测,未测,未测
+chatopens,www.chatopens.vip,256,793,1570,2/10/20,未测,未测,未测
+chatopensWork,www.chatopens.vip,237,795,1556,1/5/10,未测,未测,未测
+geminiMirror,www.chatopens.vip,211,793,1559,1/5/10,未测,未测,未测
+chatgpt,chatgpt.com,215,789,1568,2/10/20,未测,未测,未测
+gemini,gemini.google.com,206,800,1607,1/5/10,未测,未测,未测

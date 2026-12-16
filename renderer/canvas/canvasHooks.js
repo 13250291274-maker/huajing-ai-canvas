@@ -144,8 +144,10 @@
     { id: "chatopensWork", label: "ChatOpens GPT 工作" },
     { id: "geminiMirror", label: "Gemini 镜像" },
     { id: "gemini", label: "Gemini" },
+    { id: "geminiBrowser", label: "Gemini 官网联动" },
     { id: "chatgpt", label: "ChatGPT" }
   ];
+  let preferredAiProviderCache = "";
   function injectAiProviderSelect(card) {
     if (card.getAttribute("data-jsb-ai-provider-hook")) return;
     const meta = card.querySelector(".task-card__meta");
@@ -167,13 +169,82 @@
       select.append(option);
     }
     const key = `taskAiProvider:${nodeId}`;
-    const restore = () => Promise.resolve(chrome.storage.local.get(key))
+    const modeKey = `taskGeminiOutput:${nodeId}`;
+    const modeWrap = document.createElement("label");
+    modeWrap.className = "task-aspect-ratio nodrag nowheel";
+    modeWrap.title = "内置 Gemini 自动沿用原规则，带图可能要求出图。官网联动默认对话，生图必须返回图片。";
+    const mode = document.createElement("select");
+    mode.setAttribute("aria-label", "Gemini 结果类型");
+    for (const [value, title] of [["auto", "自动"], ["text", "对话"], ["image", "生图"]]) {
+      const item = document.createElement("option");
+      item.value = value;
+      item.textContent = title;
+      mode.append(item);
+    }
+    modeWrap.append("结果", mode);
+    const transfer = document.createElement("button");
+    transfer.type = "button";
+    transfer.className = "nodrag nowheel";
+    transfer.textContent = "复制去官网 ↗";
+    transfer.title = "只复制该卡片的提示词到系统剪贴板并打开官网，请自行粘贴和发送。连线文本和参考图需手动补充。";
+    Object.assign(transfer.style, {
+      padding: "3px 6px", background: "#151a21", color: "#b5d9ff",
+      borderRadius: "6px", border: "1px solid #4a5568", cursor: "pointer", fontSize: "12px"
+    });
+    transfer.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      const prompt = card.querySelector("textarea.task-prompt")?.value || "";
+      if (!prompt.trim()) return toast("请先在任务卡内填写提示词");
+      try {
+        await navigator.clipboard.writeText(prompt);
+      } catch {
+        return toast("未能写入系统剪贴板，请手动复制后点击顶部的 Gemini 官网");
+      }
+      toast("仅已复制卡片提示词，请到官网粘贴。参考图和连线文字需手动补充");
+      window.open("https://gemini.google.com/app", "_blank", "noopener,noreferrer");
+    });
+    const showMode = () => {
+      const effectiveProvider = select.value || preferredAiProviderCache;
+      const external = effectiveProvider === "geminiBrowser";
+      modeWrap.style.display = effectiveProvider === "gemini" || external ? "" : "none";
+      transfer.style.display = effectiveProvider === "gemini" ? "" : "none";
+      mode.options[0].textContent = external ? "默认对话" : "自动";
+    };
+    const restoreMode = async () => {
+      mode.disabled = true;
+      try {
+        const saved = (await chrome.storage.local.get(modeKey))?.[modeKey];
+        mode.value = ["image", "text"].includes(saved) ? saved : "auto";
+      } catch {
+        toast("Gemini 结果类型读取失败，请检查任务设置");
+      } finally {
+        mode.disabled = false;
+      }
+    };
+    mode.addEventListener("change", async () => {
+      mode.disabled = true;
+      try {
+        if (mode.value === "auto") await chrome.storage.local.remove(modeKey);
+        else await chrome.storage.local.set({ [modeKey]: mode.value });
+      } catch {
+        toast("Gemini 结果类型保存失败，已重新读取");
+        await restoreMode();
+      } finally {
+        mode.disabled = false;
+      }
+    });
+    select.addEventListener("change", showMode);
+    select.addEventListener("jsb-provider-restored", showMode);
+    showMode();
+    const restore = () => Promise.resolve(chrome.storage.local.get([key, "preferredAiProvider"]))
       .then((stored) => {
+        if (typeof stored?.preferredAiProvider === "string") preferredAiProviderCache = stored.preferredAiProvider;
         const value = stored?.[key] || "";
         select.value = AI_PROVIDER_OPTIONS.some((provider) => provider.id === value) ? value : "";
       })
       .catch(() => { select.value = ""; });
-    void restore();
+    void restore().then(showMode);
+    void restoreMode();
     select.addEventListener("change", async () => {
       try {
         if (select.value) await chrome.storage.local.set({ [key]: select.value });
@@ -183,7 +254,8 @@
       }
     });
     label.append(labelText, select);
-    meta.append(label);
+    meta.append(label, modeWrap, transfer);
+    globalThis.__hjTransferUI?.attach(card,nodeId,transferApi);
   }
 
   function injectMirrorSelect(card) {
@@ -499,6 +571,25 @@
       req.onerror = () => resolve(null);
     });
   }
+  const transferApi = {
+    toast: message=>toast(message),
+    async record(id) {
+      const db=await openRawDb();
+      try {
+        const all=await new Promise((resolve,reject)=>{
+          const r=db.transaction("projects","readonly").objectStore("projects").getAll();
+          r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+        });
+        const projects=all.filter(p=>p.graph?.nodes?.some(n=>n.id===id));
+        if(projects.length!==1) throw Error("不能唯一确定当前项目，请先保存画布并检查节点");
+        return {project:projects[0],record:projects[0].graph.nodes.find(n=>n.id===id)};
+      } finally {db.close();}
+    },
+    async asset(id) {
+      const db=await openRawDb();
+      try {return (await getAsset(db,id))?.blob;} finally {db.close();}
+    }
+  };
   async function buildBackupData() {
     const db = await openRawDb();
     try {
@@ -967,8 +1058,7 @@
       if (lib && Array.isArray(lib.items)) {
         var merged = mergePromptLibrary(lib.items, defaults);
         if (lib.version !== PROMPT_LIB_VERSION) {
-          return chrome.storage.local
-            .set({ [PROMPT_LIB_KEY]: { version: PROMPT_LIB_VERSION, items: merged } })
+          return snapshotLibrary().then(()=>chrome.storage.local.set({ [PROMPT_LIB_KEY]: { version: PROMPT_LIB_VERSION, items: merged } }))
             .then(function () {
               return { items: merged };
             });
@@ -986,6 +1076,19 @@
     return chrome.storage.local.set({ [PROMPT_LIB_KEY]: { version: PROMPT_LIB_VERSION, items: items } });
   }
 
+  async function saveSuccessRecipe(item) {
+    const collection=await loadPromptLibrary();
+    collection.items.push(item);
+    await savePromptLibrary(collection.items);
+    await document.getElementById("jsb-prompt-lib-panel")?.__hjRefresh?.();
+  }
+  function injectRecipe(card) {
+    globalThis.__hjRecipes?.attach(card,nodeIdOf(card),transferApi,saveSuccessRecipe);
+  }
+  async function snapshotLibrary() {
+    const data=await chrome.storage.local.get([PROMPT_LIB_KEY,PROMPT_FAV_KEY,PHOTO_PROMPT_ORDER_KEY,PROMPT_RECENT_KEY]);
+    await chrome.storage.local.set({hjBeforeLibraryImport:{data,at:Date.now()}});
+  }
   // 收藏独立存一个键：官方库版本升级会重置官方条目，挂在条目上会丢收藏
   function loadFavorites() {
     return chrome.storage.local.get(PROMPT_FAV_KEY).then(function (r) {
@@ -1014,10 +1117,11 @@
       photoCategoryId: item.photoCategoryId || "",
       photoGroupId: item.photoGroupId || "",
       updatedAt: Number(item.updatedAt) || 0,
+      ...(item.history?{history:globalThis.__hjRecipes.clean(item.history)}:{}),
     };
   }
   function validatePromptBackup(data) {
-    if (!data || data.format !== "huajing-prompt-library" || data.version !== 1) {
+    if (!data || data.format !== "huajing-prompt-library" || data.version !== 1 && data.version !== 2) {
       throw new Error("文件格式或版本不受支持");
     }
     if (!Array.isArray(data.customItems) || !Array.isArray(data.recipes) || !Array.isArray(data.favorites)) {
@@ -1063,6 +1167,7 @@
         photoCategoryId: typeof item.photoCategoryId === "string" ? item.photoCategoryId : "",
         photoGroupId: typeof item.photoGroupId === "string" ? item.photoGroupId : "",
         updatedAt: Number(item.updatedAt) || 0,
+        ...(isRecipe && item.history?{history:globalThis.__hjRecipes.clean(item.history)}:{}),
       };
     }
     var items = data.customItems.map(function (item) { return normalize(item, false); });
@@ -1246,6 +1351,26 @@
     var composerModeBtn = el("button", "jsb-pl-view-switch__button", "短语组合");
     composerModeBtn.type = "button";
     viewSwitch.append(goalsModeBtn, myModeBtn, cardsModeBtn, composerModeBtn);
+    const sampleToggle=el("button","jsb-pl-btn","只看有样图"),restore=el("button","jsb-pl-btn","撤销导入");
+    sampleToggle.onclick=()=>{
+      state.samplesOnly=!state.samplesOnly;sampleToggle.textContent=state.samplesOnly?"✓ 只看有样图":"只看有样图";applyFilter();
+    };
+    restore.onclick=async()=>{
+      const snap=(await chrome.storage.local.get("hjBeforeLibraryImport")).hjBeforeLibraryImport;
+      if (!snap?.data?.[PROMPT_LIB_KEY])return alert("暂无可恢复的备份");
+      if (!confirm("恢复到 "+new Date(snap.at).toLocaleString()+" 的词库、收藏与分类？会覆盖此后的词库修改，建议先导出当前备份。"))return;
+      await chrome.storage.local.set({[PROMPT_FAV_KEY]:[],[PROMPT_RECENT_KEY]:[],[PHOTO_PROMPT_ORDER_KEY]:[],...snap.data});
+      await refresh();
+    };
+    viewSwitch.append(sampleToggle,restore);
+    const comboToggle=el("button","jsb-pl-btn","关闭组合建议");
+    let combos=localStorage.getItem("hjPromptCombinations")!=="off";
+    function updateCombo(){comboToggle.textContent=combos?"关闭组合建议":"开启组合建议";}
+    comboToggle.onclick=()=>{combos=!combos;localStorage.setItem("hjPromptCombinations",combos?"on":"off");updateCombo();applyFilter();};
+    updateCombo();viewSwitch.append(comboToggle);viewSwitch.style.flexWrap="wrap";
+
+    panel.__hjRefresh=refresh;
+
     var goalHome = el("section", "jsb-pl-goal-home");
     goalHome.hidden = true;
     var phraseComposer = el("section", "jsb-pl-composer");
@@ -1383,9 +1508,10 @@
     function baseList() {
       var q = state.q;
       var source = promptGoalSearch && typeof promptGoalSearch.searchItems === "function"
-        ? promptGoalSearch.searchItems(items, q, state.viewMode === "goals" ? state.goalId : "")
+        ? promptGoalSearch.searchItems(items, q, state.viewMode === "goals" ? state.goalId : "", it=>(isCustomPromptItem(it)?2:0)+(isFav(it.id)?2:0)+(recents.includes(it.id)?1:0))
         : items;
       var list = source.filter(function (it) {
+        if(state.samplesOnly && !it.history?.sample) return false;
         if (state.favOnly && favs.indexOf(it.id) < 0) return false;
         if (state.recentOnly && recents.indexOf(it.id) < 0) return false;
         if (state.polarity && it.polarity !== state.polarity) return false;
@@ -1442,7 +1568,7 @@
       phraseComposer.hidden = true;
       if (isGoalView) {
         filterBar.hidden = true;
-        var hasGoalResults = Boolean(state.q || state.goalId || state.favOnly || state.recentOnly);
+        var hasGoalResults = Boolean(state.samplesOnly || state.q || state.goalId || state.favOnly || state.recentOnly);
         summary.hidden = !hasGoalResults;
         grid.hidden = !hasGoalResults;
         emptyEl.hidden = !hasGoalResults;
@@ -1452,17 +1578,14 @@
           renderGoalHome();
           return;
         }
-        // 搜索结果优先把「自建词」和「实战模板」排在最前面
-        if (state.q) {
-          filtered.sort(function (a, b) {
-            var score = function (it) {
-              if (isCustomPromptItem(it)) return 3;
-              if (it.group === "practical") return 2;
-              if (isFav(it.id)) return 1;
-              return 0;
-            };
-            return score(b) - score(a);
-          });
+        if (combos && state.q && !state.samplesOnly && !state.favOnly && !state.recentOnly && !state.group && !state.category && !state.tags.length && !state.polarity) {
+          const suggestion=promptGoalSearch?.compose?.(search.value.trim()||state.q,state.goalId);
+          if(suggestion) {
+            const first=filtered[0];
+            const incomplete=!first || promptGoalSearch.missing({content:first.content},state.q).length ||
+              (/文字|包装|标签/.test(state.q) && !/(?:标签|包装|文字).{0,8}(?:排版|版式|字距)/.test(first.content));
+            filtered.splice(incomplete?0:1,0,suggestion);
+          }
         }
         emptyEl.textContent = "没找到合适的提示词。试试“换背景”“白底图”“透明PNG”或“模特上身”。";
         renderSummary();
@@ -2235,6 +2358,14 @@
       var next;
       if (mode === "replace" || !cur) next = content;
       else next = cur.replace(/[,，\s]+$/, "") + ", " + content;
+      const recipe=items.find(it=>it.id===usedItemIds?.[0])?.history;
+      if((recipe || usedItemIds?.[0]==="adhoc") && globalThis.__hjTransferUI) {
+        void globalThis.__hjTransferUI.preview(nodeIdOf(ta),transferApi,next,recipe,()=>{
+          if(!ta.isConnected || (ta.value||"").trim()!==cur)throw Error("任务或正文已变更，请重新应用");
+          setNativeValue(ta,next);ta.focus();recordPromptRecents((usedItemIds||[]).filter(id=>id!=="adhoc"));toast("正文已写入，请核对本次图片");
+        }).catch(error=>alert(error.message));
+        return true;
+      }
       setNativeValue(ta, next);
       ta.focus();
       toast(mode === "replace" ? "已替换选中任务的提示词" : "已追加到选中任务");
@@ -2289,6 +2420,9 @@
           renderGrid();
         });
       };
+      if(it.suggestion) {
+        favBtn.textContent="另存";favBtn.title="保存建议为配方";favBtn.onclick=()=>openDetail(it);
+      }
       top.append(title, favBtn);
 
       // 没有简介时退回展示提示词内容本身（超出两行由 line-clamp 截断），
@@ -2331,6 +2465,11 @@
       if (goalResult) ops.append(bDetail, bAdd, bRep);
       else ops.append(bCopy, bDetail, bAdd, bRep);
 
+      if (it.history?.sample)desc.prepend(globalThis.__hjRecipes.image(it.history.sample,it.title));
+      const missing=state.q && !it.suggestion && promptGoalSearch?.missing?.(it,state.q);
+      if (missing?.length) {
+        const note=chip("未匹配 · "+missing.join("、"),"negative");note.title=note.textContent;tags.prepend(note);
+      } else tags.prepend(chip(it.history?"历史配方":it.suggestion?"组合建议":it.group==="atom"?"可组合短语":"模板","tag"));
       card.append(top, desc, tags, ops);
       return card;
     }
@@ -2392,6 +2531,7 @@
         s.addRange(r);
       };
       body.append(code);
+      if(it.suggestion || it.group==="recipe" || isCustomPromptItem(it))globalThis.__hjRecipes?.detail(body,it,items,saveSuccessRecipe);
 
       if (it.useWhen) {
         body.append(el("div", "jsb-pl-detail__label", "何时用"));
@@ -2468,6 +2608,8 @@
           });
       };
       ops.append(bCopy, bAdd, bRep, bEdit, bDel);
+      if (it.suggestion || it.history) bEdit.remove();
+      if (it.suggestion) bDel.remove();
 
       box.append(head, meta, body, ops);
       detail.append(box);
@@ -2646,7 +2788,7 @@
         var customItems = r[0].items.filter(function (item) { return item && item.id && !officialIds[item.id]; });
         var data = {
           format: "huajing-prompt-library",
-          version: 1,
+          version: 2,
           app: "画境 AI 画布",
           exportedAt: new Date().toISOString(),
           promptLibraryVersion: PROMPT_LIB_VERSION,
@@ -2687,8 +2829,6 @@
           alert("无法导入：" + ((error && error.message) || error));
           return;
         }
-        if (!confirm("备份包含 " + backup.items.length + " 条自定义词条/配方和 " + backup.favorites.length +
-          " 个收藏。将与本机资料合并；同 ID 自定义词条以备份为准，收藏取并集。继续导入？")) return;
         Promise.all([loadPromptLibrary(), loadFavorites()]).then(function (r) {
           var officialIds = Object.create(null);
           PROMPT_LIB_DEFAULTS.forEach(function (item) { officialIds[item.i || item.id] = true; });
@@ -2696,22 +2836,37 @@
           var added = 0;
           var updated = 0;
           var skipped = 0;
+          const conflicts=backup.items.filter(i=>!officialIds[i.id] && merged.some(x=>x.id===i.id)).length;
+          const ignored=backup.items.filter(i=>officialIds[i.id]).length;
+          const preview="新增 "+(backup.items.length-conflicts-ignored)+" 条，冲突 "+conflicts+" 条，跳过内置项 "+ignored+" 条。收藏将合并。";
+          const choice=conflicts?prompt(preview+"\n输入 1 保留本地，2 另存新版，3 用备份替换冲突项。","1"):(confirm(preview+" 继续导入？")?"1":null);
+          if (!["1","2","3"].includes(choice))return;
+          const remapped=new Map();
           backup.items.forEach(function (item) {
             if (officialIds[item.id]) { skipped += 1; return; }
             var index = merged.findIndex(function (current) { return current.id === item.id; });
+            if(index>=0 && choice==="1"){skipped++;return;}
+            if(index>=0 && choice==="2"){
+              const id="usr."+crypto.randomUUID();
+              remapped.set(item.id,id);
+              const old=merged[index],family=old.history?.family||old.id;
+              const revision=1+Math.max(1,...merged.filter(x=>x.history?.family===family).map(x=>x.history.revision));
+              merged.push({...item,id,title:(item.title+" · 导入副本").slice(0,300),
+                ...(item.group==="recipe"?{history:{roles:[],...item.history,family,revision}}:{})});added++;return;
+            }
             if (index >= 0) { merged[index] = item; updated += 1; }
             else { merged.push(item); added += 1; }
           });
           var favoriteIds = new Set(r[1]);
-          backup.favorites.forEach(function (id) { favoriteIds.add(id); });
-          return chrome.storage.local.set({
+          backup.favorites.forEach(function (id) { favoriteIds.add(remapped.get(id)||id); });
+          return snapshotLibrary().then(()=>chrome.storage.local.set({
             [PROMPT_LIB_KEY]: { version: PROMPT_LIB_VERSION, items: merged },
             [PROMPT_FAV_KEY]: Array.from(favoriteIds),
             ...(backup.categoryOrder ? { [PHOTO_PROMPT_ORDER_KEY]: backup.categoryOrder } : {}),
-          }).then(function () {
+          })).then(function () {
             return refresh().then(function () {
               alert("导入完成：新增 " + added + " 条，更新 " + updated + " 条，合并 " + backup.favorites.length +
-                " 个收藏" + (skipped ? "；忽略 " + skipped + " 条与内置词条 ID 冲突的数据" : ""));
+                " 个收藏" + (skipped ? "；忽略 " + skipped + " 条冲突数据" : ""));
             });
           });
         }).catch(function (error) {
@@ -2804,6 +2959,7 @@
 
   function scan(roots = [], full = false) {
     if (full) {
+      if (globalThis.__hjRecipes) document.querySelectorAll(".media-node.result-node,.text-result-node").forEach(injectRecipe);
       document.querySelectorAll(".media-node:not(.result-node)").forEach(injectDownloadButton);
       document.querySelectorAll(".task-card").forEach(injectAiProviderSelect);
       document.querySelectorAll(".task-card").forEach(injectMirrorSelect);
@@ -2812,6 +2968,11 @@
     } else {
       roots.forEach((root) => {
         if (root.nodeType !== Node.ELEMENT_NODE) return;
+        const resultSelector=".media-node.result-node,.text-result-node";
+        if(globalThis.__hjRecipes) {
+          if(root.matches(resultSelector))injectRecipe(root);
+          root.querySelectorAll?.(resultSelector).forEach(injectRecipe);
+        }
         if (root.matches(".media-node:not(.result-node)")) injectDownloadButton(root);
         if (root.matches(".task-card")) {
           injectAiProviderSelect(root);
@@ -2836,7 +2997,7 @@
     const scheduler = globalThis.__jsbDomScheduler;
     if (scheduler?.register) {
       scheduler.register("canvasHooks", (context) => scan(context.roots || [], false), {
-        selectors: [".topbar-actions", ".media-node", ".task-card"]
+        selectors: [".topbar-actions", ".media-node", ".task-card", ".text-result-node"]
       });
       window.addEventListener("load", () => scan([], true), { once: true });
       scan([], true);
@@ -2886,7 +3047,60 @@
         : match[1] === "taskMirror"
           ? (MIRRORS.some((mirror) => mirror.id === value) ? value : "")
           : (value === "global" ? "global" : "");
+      if (match[1] === "taskAiProvider") select.dispatchEvent(new Event("jsb-provider-restored"));
     }).catch(() => {});
+  }
+
+  function previewBrowserTask({ id, prompt, images, mode, target }) {
+    const dialog = document.createElement("dialog");
+    Object.assign(dialog.style, {
+      width: "min(550px, 85vw)", maxHeight: "80vh", overflow: "auto", padding: "22px",
+      background: "#18212c", border: "1px solid #3d5369", borderRadius: "16px", color: "#e4eff7",
+      boxShadow: "0 20px 75px #0009", font: "14px/1.65 system-ui"
+    });
+    const add = (tag, text = "") => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      dialog.append(el);
+      return el;
+    };
+    add("strong", "Gemini 官网联动  ·  " + (mode === "image" ? "生图" : "对话") + "  ·  " + id.slice(0, 8));
+    const link = add("a", target.endsWith("/app") ? "打开官网新对话 ↗" : "打开原会话 ↗  " + target);
+    Object.assign(link.style, { display: "block", color: "#95d5ff", overflowWrap: "anywhere" });
+    link.href = target;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const draft = add("pre", prompt);
+    Object.assign(draft.style, { whiteSpace: "pre-wrap", overflowWrap: "anywhere", background: "#111820",
+      borderRadius: "8px", maxHeight: "26vh", overflow: "auto", padding: "12px", fontFamily: "inherit" });
+    add("div", "参考图 · " + images.length + " 张");
+    for (const file of images) {
+      const image = add("img");
+      image.src = "data:" + file.mimeType + ";base64," + file.base64;
+      Object.assign(image.style, { width: "80px", height: "80px", margin: "4px", objectFit: "contain" });
+    }
+    add("p", "请核对内容。确认后，在已登录的 Chrome 或 Edge 打开对应会话，点击画境扩展，按上方编号接收。请在官网自行发送。");
+    const ok = add("button", "确认准备");
+    const cancel = add("button", "取消联动");
+    async function decide(approved) {
+      if (ok.disabled) return;
+      ok.disabled = cancel.disabled = true;
+      try {
+        await globalThis.jsbDesktop.geminiBrowser("decision", { id, approved });
+        if (approved) toast("请在 Gemini 官网点击画境扩展，接收 " + id.slice(0, 8));
+      } catch (error) { toast(error.message || "确认失败，请检查任务"); }
+      dialog.close();
+      dialog.remove();
+    }
+    for (const button of [ok, cancel]) {
+      button.type = "button";
+      Object.assign(button.style, { padding: "9px 15px", marginRight: "8px", cursor: "pointer",
+        border: "0", borderRadius: "7px", background: button === ok ? "#216fc8" : "#354252", color: "white" });
+      button.onclick = () => void decide(button === ok);
+    }
+    dialog.oncancel = event => { event.preventDefault(); void decide(false); };
+    document.body.append(dialog);
+    dialog.showModal();
   }
 
   function init() {
@@ -2895,6 +3109,14 @@
     if (!globalThis.chrome?.storage?.local || !globalThis.chrome?.downloads) return;
     if (globalThis.chrome.runtime?.onMessage) {
       globalThis.chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+        if(message?.type==="HJ_TRANSFER_VIEW" && _sender?.id==="jsb-desktop" && !_sender.tab) {
+          globalThis.__hjTransferUI?.receive(message);sendResponse({displayed:true});return false;
+        }
+        if (message?.type === "GEMINI_BROWSER_PREVIEW" && _sender?.geminiBrowser === true && _sender.id === "jsb-desktop") {
+          previewBrowserTask(message);
+          sendResponse({ displayed: true });
+          return false;
+        }
         if (message?.type === "IMPORT_ASPECT_VARIANT_IMAGE") {
           void importAspectVariantImage(message).then(sendResponse, (error) => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
           return true;
@@ -2906,9 +3128,19 @@
         return false;
       });
     }
+    if (typeof globalThis.chrome.storage.local.get === "function") {
+      void globalThis.chrome.storage.local.get("preferredAiProvider").then((stored) => {
+        preferredAiProviderCache = typeof stored?.preferredAiProvider === "string" ? stored.preferredAiProvider : "";
+        document.querySelectorAll('select[aria-label="任务生图平台"]').forEach((sel) => sel.dispatchEvent(new Event("jsb-provider-restored")));
+      }).catch(() => {});
+    }
     if (globalThis.chrome.storage.onChanged) {
       globalThis.chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== "local") return;
+        if (changes.preferredAiProvider) {
+          preferredAiProviderCache = typeof changes.preferredAiProvider.newValue === "string" ? changes.preferredAiProvider.newValue : "";
+          document.querySelectorAll('select[aria-label="任务生图平台"]').forEach((sel) => sel.dispatchEvent(new Event("jsb-provider-restored")));
+        }
         Object.keys(changes).forEach((key) => refreshTaskSetting(key));
       });
     }

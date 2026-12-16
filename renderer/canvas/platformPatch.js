@@ -109,6 +109,23 @@
       if (!actions) return false;
       addRefreshRecoveryButton(actions);
       addGeminiMirrorButton(actions);
+      // 画布主窗口的 setWindowOpenHandler 会把 HTTPS 链接交给系统浏览器。
+      // 此操作不创建任务，不把当前项目、提示词或图片写进网址。
+      if (!document.getElementById("gemini-official-web")) {
+        const web = document.createElement("a");
+        web.id = "gemini-official-web";
+        web.href = "https://gemini.google.com/app";
+        web.target = "_blank";
+        web.rel = "noopener noreferrer";
+        web.textContent = "Gemini 官网 ↗";
+        web.title = "用系统默认浏览器手动对话。请自行粘贴提示词、上传图片和带回结果。此处登录不会登录画境内置窗口。";
+        Object.assign(web.style, {
+          display: "inline-flex", alignItems: "center", height: "32px", padding: "0 9px",
+          border: "1px solid #4a5568", borderRadius: "8px", whiteSpace: "nowrap",
+          fontSize: "12px", color: "#b5d9ff", background: "#151a21", textDecoration: "none"
+        });
+        actions.append(web);
+      }
       const platformWrap = document.createElement("label");
       platformWrap.id = "ai-platform-switcher";
       platformWrap.title = "新任务默认使用的平台；已有任务可以单独选择平台";
