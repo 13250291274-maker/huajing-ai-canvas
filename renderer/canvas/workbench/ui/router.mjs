@@ -1,5 +1,6 @@
 export const WORKBENCH_VIEWS = Object.freeze([
   Object.freeze({ id: "canvas", label: "画布" }),
+  Object.freeze({ id: "assistant", label: "AI 创作助手" }),
   Object.freeze({ id: "gallery", label: "结果画廊" }),
   Object.freeze({ id: "tasks", label: "任务" }),
   Object.freeze({ id: "batches", label: "批次" }),

@@ -232,6 +232,7 @@ test("brandPalette respects red lines: unchecked sends verbatim prompt; checked 
         return list[idx];
       }
     },
+    submitProductGeneration: async () => ({ status: "completed", outputAssetIds: ["asset-palette"] }),
     onItemCompleted: async (evt) => completedNotifications.push(evt)
   });
 

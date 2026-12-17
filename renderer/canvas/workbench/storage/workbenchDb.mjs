@@ -169,6 +169,10 @@ function openDatabase(indexedDB, lifecycle) {
   });
 }
 
+function requestResult(request) {
+  return () => request.result ?? null;
+}
+
 function runTransaction(databasePromise, storeNames, mode, issueRequests, { allowDuringTransfer = false, transferId } = {}) {
   const lifecycle = databaseLifecycles.get(databasePromise);
   let release;
@@ -184,7 +188,12 @@ function runTransaction(databasePromise, storeNames, mode, issueRequests, { allo
     let transactionError = null;
 
     return new Promise((resolve, reject) => {
-      transaction.oncomplete = () => resolve(result);
+      transaction.oncomplete = () => {
+        // Some writes populate their result in an IndexedDB success callback.
+        // Read that result only after commit, before crossing the desktop bridge.
+        try { resolve(typeof result === "function" ? result() : result); }
+        catch (error) { reject(error); }
+      };
       transaction.onerror = (event) => {
         transactionError = event.target?.error || transaction.error || transactionError;
       };
@@ -2752,12 +2761,12 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
     if (!batchRun || typeof batchRun.batchRunId !== "string" || !batchRun.batchRunId.trim()) throw new TypeError("配方批次编号无效。");
     return runTransaction(databasePromise, ["recipeBatchRuns", "recipeBatchItems"], "readwrite", (transaction) => {
       const runRecord = structuredClone(batchRun);
-      transaction.objectStore("recipeBatchRuns").put(runRecord);
+      transaction.objectStore("recipeBatchRuns").add(runRecord);
       const itemStore = transaction.objectStore("recipeBatchItems");
       const savedItems = [];
       for (const item of Array.isArray(items) ? items : []) {
         const cloned = structuredClone(item);
-        itemStore.put(cloned);
+        itemStore.add(cloned);
         savedItems.push(cloned);
       }
       return () => ({ batchRun: runRecord, items: savedItems });
@@ -3133,7 +3142,25 @@ async function dispatchStudioOperation(getWorkbenchDb, request) {
     creativeGetDeliverySet: ["id"],
     creativeCreateDeliverySet: ["deliverySet"],
     creativeUpdateDeliverySet: ["id", "expectedRevision", "patch"],
-    creativeListDeliverySetsByProject: ["projectId"]
+    creativeListDeliverySetsByProject: ["projectId"],
+    saveCreationRecipe: ["recipe"],
+    getCreationRecipe: ["recipeId"],
+    listCreationRecipes: [],
+    deleteCreationRecipe: ["recipeId"],
+    createRecipeBatchRun: ["batchRun", "items"],
+    getRecipeBatchRun: ["batchRunId"],
+    listRecipeBatchRuns: [],
+    updateRecipeBatchRun: ["batchRunId", "patch"],
+    listRecipeBatchItems: ["batchRunId"],
+    updateRecipeBatchItem: ["batchRunId", "itemId", "patch"],
+    saveTextLayer: ["layer"],
+    getTextLayer: ["layerId"],
+    listTextLayers: [],
+    listTextLayersByProject: ["projectId"],
+    deleteTextLayer: ["layerId"],
+    listCleanupInventory: [],
+    deleteUnselectedRefinementAssets: ["assetIds"],
+    clearThumbnailCache: ["cacheKeys"]
   };
   if (!Object.hasOwn(fields, operation)) throw new TypeError("工作台数据库操作无效。");
   assertExactRpcRequest(request, operation, fields[operation]);
@@ -3505,6 +3532,7 @@ async function dispatchStudioOperation(getWorkbenchDb, request) {
       return getWorkbenchDb().listDeliverySetsByProject(projectId);
     }
     case "saveCreationRecipe":
+      assertRpcId(request.recipe?.recipeId, "创作配方");
       return getWorkbenchDb().saveCreationRecipe(request.recipe);
     case "getCreationRecipe":
       return getWorkbenchDb().getCreationRecipe(assertRpcId(request.recipeId, "创作配方"));
@@ -3513,6 +3541,14 @@ async function dispatchStudioOperation(getWorkbenchDb, request) {
     case "deleteCreationRecipe":
       return getWorkbenchDb().deleteCreationRecipe(assertRpcId(request.recipeId, "创作配方"));
     case "createRecipeBatchRun":
+      assertRpcId(request.batchRun?.batchRunId, "配方批次");
+      if (!Array.isArray(request.items) || !request.items.length || request.items.length > 200) throw new TypeError("批次数量无效。");
+      for (const item of request.items) {
+        assertRpcId(item?.itemId, "配方商品");
+        if (item.batchRunId !== request.batchRun.batchRunId || item.key !== JSON.stringify([item.batchRunId, item.itemId])) {
+          throw new TypeError("批次条目与所属批次不符。");
+        }
+      }
       return getWorkbenchDb().createRecipeBatchRun(request.batchRun, request.items);
     case "getRecipeBatchRun":
       return getWorkbenchDb().getRecipeBatchRun(assertRpcId(request.batchRunId, "配方批次"));
@@ -3525,6 +3561,7 @@ async function dispatchStudioOperation(getWorkbenchDb, request) {
     case "updateRecipeBatchItem":
       return getWorkbenchDb().updateRecipeBatchItem(assertRpcId(request.batchRunId, "配方批次"), assertRpcId(request.itemId, "配方商品"), request.patch);
     case "saveTextLayer":
+      assertRpcId(request.layer?.layerId, "文字层");
       return getWorkbenchDb().saveTextLayer(request.layer);
     case "getTextLayer":
       return getWorkbenchDb().getTextLayer(assertRpcId(request.layerId, "文字层"));
@@ -3539,6 +3576,7 @@ async function dispatchStudioOperation(getWorkbenchDb, request) {
     case "deleteUnselectedRefinementAssets":
       return getWorkbenchDb().deleteUnselectedRefinementAssets(request.assetIds);
     case "clearThumbnailCache":
+      if (request.cacheKeys !== null && !Array.isArray(request.cacheKeys)) throw new TypeError("缓存编号列表无效。");
       return getWorkbenchDb().clearThumbnailCache(request.cacheKeys);
     default:
       throw new TypeError("工作台数据库操作无效。");

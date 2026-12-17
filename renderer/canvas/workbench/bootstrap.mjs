@@ -1,3 +1,5 @@
+import { createProduction } from "./services/production.mjs";
+import { createAssistantService } from "./services/assistantService.mjs";
 import { createWorkbenchRouter } from "./ui/router.mjs";
 import { createWorkbenchShell } from "./ui/shell.mjs";
 import { createTaskQueryService } from "./services/taskQueryService.mjs";
@@ -143,6 +145,16 @@ export function installWorkbench(windowObject = globalThis) {
   let creativeStudioController = null;
   let creativeFlowController = null;
   let recipeBatchService = null;
+  let assistantService = null;
+  let production = null;
+  let recipeBusy = false;
+  async function reloadRecipes(projectId) {
+    if (!recipeBatchService) return;
+    await recipeBatchService.refreshPending(projectId);
+    if (!projectId || (shell.isOpen() && router.getState().view==="workflows")) {
+      shell.setStudioData({creationRecipes:await recipeBatchService.listRecipes(),recipeBatches:await recipeBatchService.listBatches()});
+    }
+  }
   let textLayerCompositeService = null;
   let autoBackupService = null;
   let storageCleanerService = null;
@@ -436,7 +448,7 @@ export function installWorkbench(windowObject = globalThis) {
               itemId: node.id,
               sourceName: node.title || node.id,
               productName: node.title || node.id,
-              sourceAssetId: node.assetId
+              projectId: currentProject.id, nodeId: node.id, sourceAssetId: node.assetId
             });
           }
           shell?.setStudioData?.({ canvasGroups: [...byGroup.values()] });
@@ -1018,7 +1030,41 @@ export function installWorkbench(windowObject = globalThis) {
     }
   }
 
-  async function handleStudioAction(action, payload) {
+  async function handleStudioAction(action, payload={}) {
+    if (action.startsWith("assistant:")) {
+      if (!assistantService) throw Error("工作台未能连接到桌面服务，请检查版本并重启。");
+      switch (action) {
+        case "assistant:history": return assistantService.history();
+        case "assistant:refresh": return assistantService.refresh(payload.id);
+        case "assistant:start": return featureSwitches.withProducer("workflowRunner",()=>assistantService.start(payload));
+        case "assistant:export": return featureSwitches.withProducer("newExporter",()=>assistantService.exportSelected(payload.id,payload.ids,payload.mode));
+        case "assistant:open":
+          if (!await openProject(payload.projectId)) throw Error("画布未打开。");
+          shell.close();
+          return;
+        case "assistant:blob": return production.sourceBlob(payload);
+        case "assistant:favorite": return production.importFile(payload.file,payload.name,payload.tags);
+        case "assistant:refine": {
+          const original=await assistantService.output(payload.id,payload.assetId);
+          const favorite=await production.importFile(await production.sourceBlob(original), original.name);
+          return handleRefinementAction("refinement-favorite-source",{favoriteId:favorite.favoriteId});
+        }
+        case "assistant:review": {
+          if (!payload.confirmed) throw Error("请确认核对请求。");
+          const run=await assistantService.refresh(payload.id);
+          if (!run.reference) throw Error("本批次未附原图。");
+          const output=await assistantService.output(payload.id,payload.assetId);
+          const project=await canvasReader.queryProject(run.projectId);
+          const task=run.items.find(i=>i.outputAssetIds.includes(output.assetId));
+          const source=project.graph.nodes.find(n=>n.kind==="image" && project.graph.edges.some(e=>e.source===n.id && e.target===task.taskId));
+          if (!source) throw Error("缺少该镜头的原图。");
+          return featureSwitches.withProducer("workflowRunner",()=>assistantService.start({intent:"review",provider:"gemini",
+            brief:task.title,confirmed:true,reference:{projectId:project.id,nodeId:source.id,assetId:source.assetId},comparison:output}));
+        }
+        case "assistant:deliver": return production.exportImages({items:payload.items,outputName:payload.name,mode:"directory",grouping:"flat"});
+      }
+      throw Error("未知助手操作。");
+    }
     if (action === "send-gallery-to-canvas") {
       const items = Array.isArray(payload?.items) ? payload.items.filter(Boolean) : [];
       if (!items.length) {
@@ -1234,6 +1280,17 @@ export function installWorkbench(windowObject = globalThis) {
         shell?.setStatus("创作配方服务尚未准备好。");
         return { status: "unavailable" };
       }
+      const starting = ["start-recipe-batch","start-size-fission-batch"].includes(action);
+      if (starting && recipeBusy) return {status:"busy"};
+      if (starting && payload?.fillMode!=="smart-pad") {
+        const count = action==="start-recipe-batch" ? payload?.items?.length :
+          (payload?.specs?.length || 0)+(payload?.customSpec ? 1 : 0);
+        if (!windowObject.confirm?.("将把商品图与提示词发至画布默认平台，计划提交 "+count+
+          " 次生成请求，可能消耗额度。每项生成一次，模型和实际尺寸由平台决定。精修需在成片回传后手动执行。确认继续？")) {
+          return {status:"cancelled"};
+        }
+      }
+      if (starting) recipeBusy=true;
       try {
         let out;
         if (action === "save-creation-recipe") {
@@ -1304,7 +1361,7 @@ export function installWorkbench(windowObject = globalThis) {
           shell?.setStatus("已从断点继续执行批量队列。");
         } else if (action === "retry-recipe-batch-item") {
           out = await recipeBatchService.retryBatchItem(payload?.batchRunId, payload?.itemId);
-          shell?.setStatus("已完成失败单项重试。");
+          shell?.setStatus("已发起单项重试，请查看该项状态。");
         } else if (action === "confirm-unsubmitted-retry-recipe-item") {
           out = await recipeBatchService.confirmUnsubmittedAndRetryItem(payload?.batchRunId, payload?.itemId);
           shell?.setStatus("已按人工确认重试待确认单项。");
@@ -1321,19 +1378,15 @@ export function installWorkbench(windowObject = globalThis) {
           shell?.setStatus("已重试失败商品条目。");
         } else if (action === "export-recipe-batch") {
           out = await recipeBatchService.exportBatchByProduct(payload?.batchRunId);
-          shell?.setStatus(`已生成按商品目录归档方案（${out.itemCount || 0} 项）。`);
+          shell?.setStatus(out.status==="cancelled" ? "已取消导出。" : `已交付 ${out.itemCount || 0} 张成品。`);
         }
-        const [creationRecipes, recipeBatches] = await Promise.all([
-          recipeBatchService.listRecipes(),
-          recipeBatchService.listBatches()
-        ]);
-        shell?.setStudioData({ creationRecipes, recipeBatches });
+        await reloadRecipes();
         return out;
       } catch (error) {
         const msg = error instanceof Error ? error.message : "配方操作未完成。";
         shell?.setStatus(msg);
         return { status: "rejected", error: msg };
-      }
+      } finally { if (starting) recipeBusy=false; }
     }
     if (action.startsWith("creative:")) {
       if (action === "creative:open-source-canvas") return openProject(payload.projectId);
@@ -1415,6 +1468,7 @@ export function installWorkbench(windowObject = globalThis) {
     onNavigate(view) {
       return trackUiOperation(async () => {
       if (view === "batches") await refreshWorkbenchBatches();
+      if (view === "workflows") await reloadRecipes();
       if (view === "backup") await refreshPortableBackupState();
       if (view === "refinement") await refreshRefinementData();
       if (view === "gallery" && shell.isNewGalleryEnabled()) await migrateLegacyGalleryStars();
@@ -1597,104 +1651,26 @@ export function installWorkbench(windowObject = globalThis) {
         batchCreateService: workflowBatchCreateService,
         sendMessage: workflowSendMessage
       });
+      production = createProduction({db:workbenchDbClient,reader:canvasReader,batches:batchCreateService,
+        sendMessage,preferences:windowObject.chrome.storage?.local,bridge:desktopBridge});
+      assistantService = createAssistantService({db:workbenchDbClient,production,reader:canvasReader});
       recipeBatchService = createRecipeBatchService({
         recipeStore: workbenchDbClient.recipeStore,
-        submitProductGeneration: async ({ batchRun, item, recipe, idempotencyKey }) => {
-          if (!batchCreateService || !runtime?.sendMessage) {
-            return {
-              status: "completed",
-              projectId: currentProject?.id || `proj-${item.itemId}`,
-              taskId: `task-${item.itemId}`,
-              runId: `run-${item.itemId}`,
-              outputAssetIds: [item.sourceAssetId || `out-${item.itemId}`]
-            };
-          }
-          try {
-            const sourceProject = currentProject?.id
-              ? await canvasReader.queryProject(currentProject.id).catch(() => currentProject)
-              : null;
-            const referenceNodes = Array.isArray(sourceProject?.graph?.nodes)
-              ? sourceProject.graph.nodes.filter((node) => node?.kind === "image" && typeof node.assetId === "string")
-              : [];
-            const referenceAssetIds = item.sourceAssetId && referenceNodes.some((n) => n.assetId === item.sourceAssetId)
-              ? [item.sourceAssetId]
-              : [];
-            const created = await batchCreateService.createBatch(stripTextLayersFromAiPayload({
-              plan: {
-                mode: "prompt-matrix",
-                items: [{
-                  ordinal: item.order || 1,
-                  prompt: item.resolvedPrompt,
-                  aspectRatio: recipe.generation?.aspectRatioEnabled ? recipe.generation.aspectRatio : null,
-                  transparentBackground: Boolean(recipe.generation?.transparentBackground),
-                  referenceAssetIds
-                }]
-              },
-              projectName: `${recipe.name}-${item.productDir || item.itemId}`.slice(0, 80),
-              sourceProjectId: sourceProject?.id || null,
-              referenceNodes,
-              operationKey: idempotencyKey
-            }));
-            if (created.status === "creation-unknown") {
-              return { status: "submission-unknown", projectId: created.projectId, error: "画布任务创建状态待确认，请人工核对。" };
-            }
-            if (created.status === "rejected") {
-              return { status: "failed", projectId: created.projectId, error: "批量任务创建被拒绝。", errorCategory: "manual_pause" };
-            }
-            const batchItems = await workbenchDbClient.listBatchItems(created.batchId);
-            const firstTask = Array.isArray(batchItems) ? batchItems[0] : null;
-            if (!firstTask?.taskId) {
-              return { status: "submission-unknown", projectId: created.projectId, error: "未找到已持久化任务编号。" };
-            }
-            const runReply = await sendMessage({
-              type: "RUN_TASK",
-              projectId: created.projectId,
-              taskId: firstTask.taskId,
-              runId: idempotencyKey
-            });
-            if (runReply?.accepted === false) {
-              return {
-                status: "failed",
-                projectId: created.projectId,
-                taskId: firstTask.taskId,
-                runId: idempotencyKey,
-                error: runReply.error || "任务提交未通过。"
-              };
-            }
-            if (!runReply || runReply.accepted !== true) {
-              return {
-                status: "submission-unknown",
-                projectId: created.projectId,
-                taskId: firstTask.taskId,
-                runId: idempotencyKey,
-                error: "任务提交确认超时，请人工核对后再决定是否重试。"
-              };
-            }
-            return {
-              status: "completed",
-              projectId: created.projectId,
-              taskId: firstTask.taskId,
-              runId: runReply.runId || idempotencyKey,
-              outputAssetIds: Array.isArray(runReply.outputAssetIds) ? runReply.outputAssetIds : []
-            };
-          } catch (error) {
-            return {
-              status: "submission-unknown",
-              error: error instanceof Error ? error.message : "任务提交流程中断，状态待确认。"
-            };
-          }
-        },
+        resolveReference: production.resolveRef,
+        submitProductGeneration: args=>featureSwitches.withProducer("workflowRunner",()=>production.submitRecipe(args)),
+        inspectGeneration: production.inspect,
+        exportBatchAssets: args=>featureSwitches.withProducer("newExporter",()=>production.exportImages(args)),
         onItemCompleted: async ({ item, batchTag, extraTags = [] }) => {
           if (!item?.projectId || !collectionService?.setResultTags) return;
           const project = await canvasReader.queryProject(item.projectId).catch(() => null);
           const nodes = Array.isArray(project?.graph?.nodes) ? project.graph.nodes : [];
           const matchedResults = nodes.filter((node) => node?.kind === "result"
             && ((Array.isArray(item.outputAssetIds) && item.outputAssetIds.includes(node.assetId))
-              || (item.taskId && node.taskId === item.taskId)));
-          const existingRows = await workbenchDbClient.listResultTags(item.projectId).catch(() => []);
+              || (item.taskId && node.taskId === item.taskId && node.runId===item.runId)));
+          const existingRows = await workbenchDbClient.collectionStore.listResultTags().catch(() => []);
           const nextTags = [batchTag, ...(Array.isArray(extraTags) ? extraTags : [])].filter(Boolean);
           for (const node of matchedResults) {
-            const row = Array.isArray(existingRows) ? existingRows.find((entry) => entry?.resultId === node.id) : null;
+            const row = Array.isArray(existingRows) ? existingRows.find((entry) => entry?.resultId === node.id && entry?.projectId === item.projectId) : null;
             const merged = [...new Set([...(Array.isArray(row?.tags) ? row.tags : []), ...nextTags])];
             await collectionService.setResultTags({ projectId: item.projectId, resultId: node.id, tags: merged });
           }
@@ -1910,6 +1886,9 @@ export function installWorkbench(windowObject = globalThis) {
       runtime?.onMessage?.addListener?.((message) => {
         if (!message?.persisted || !["TASK_STATUS", "TASK_ERROR", "TASK_RESULT"].includes(message.type)) return;
         if (!acceptingRuntimeWriteEvents) return;
+        if (message.type !== "TASK_STATUS" || ["completed","failed"].includes(message.status)) {
+          trackRuntimeWrite(reloadRecipes(message.projectId));
+        }
         trackRuntimeWrite(Promise.resolve(studioController?.handleTaskEvent(message))
           .then(() => creativeFlowController?.handleTaskEvent(message)));
       });
@@ -1986,6 +1965,7 @@ export function installWorkbench(windowObject = globalThis) {
         if (router.getState().view === "refinement") await refreshRefinementData();
       }
       if (activeTransfer || gateLocked) await refreshPortableBackupState();
+      return !activeTransfer && !gateLocked;
       });
     },
     close: shell.close,
@@ -2000,6 +1980,7 @@ export function installWorkbench(windowObject = globalThis) {
       shell.render();
       trackUiOperation(async () => {
         if (view === "batches") await refreshWorkbenchBatches();
+      if (view === "workflows") await reloadRecipes();
         if (view === "backup") await refreshPortableBackupState();
         if (view === "refinement") await refreshRefinementData();
         if (view === "gallery" && shell.isNewGalleryEnabled()) await migrateLegacyGalleryStars();

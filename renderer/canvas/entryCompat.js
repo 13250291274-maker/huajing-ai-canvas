@@ -23,7 +23,33 @@
       else void api?.open?.();
     });
     actions.prepend(button);
+    const assistant = global.document.createElement("button");
+    assistant.id="huajing-assistant-open";
+    assistant.type="button";
+    assistant.className="topbar-tool-button";
+    assistant.textContent="AI 助手";
+    assistant.title="打开 AI 创作助手";
+    assistant.addEventListener("click", async () => {
+      const api=global.__jsbCanvasWorkbenchUI;
+      if (await api?.open?.() === true) api.navigate("assistant");
+    });
+    actions.prepend(assistant);
   }
+
+  let writeTimer;
+  global.addEventListener?.("huajing-project-write", event=>{
+    clearTimeout(writeTimer);
+    const state = global.document.getElementById("huajing-writing");
+    if (!event.detail) {state?.remove();return;}
+    writeTimer=setTimeout(()=>{
+      if (global.document.getElementById("huajing-writing"))return;
+      const note=global.document.createElement("div");
+      note.id="huajing-writing";
+      note.setAttribute("role","status");
+      note.textContent="正在写入画布…";
+      global.document.body?.appendChild(note);
+    },250);
+  });
 
   function scan() {
     normalizeBrandLogo();

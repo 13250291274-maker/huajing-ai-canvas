@@ -133,6 +133,7 @@
 
   function releaseObjectUrl(url) {
     if (!trackedUrls.has(url)) return false;
+    global.__hjCanvasV3?.discard?.(url);
     trackedUrls.delete(url);
     global.URL?.revokeObjectURL?.(url);
     metrics.urlsReleased += 1;

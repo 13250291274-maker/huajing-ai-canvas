@@ -115,7 +115,7 @@ async function main() {
       assert.equal(await page.locator('user-query').count(), mode === 'text' ? 0 : 1);
       await page.click('#send'); // test user action, never performed by extension
       await panel.click('#read');
-      await waitFor(mode === 'text' ? '请核对回复' : '请选择从本轮下载的原图');
+      await waitFor(mode === 'text' ? '请核对回复' : '未自动抓到原图，请从本轮回复下载原图后在下方选择文件回传。');
       if (mode === 'image') {
         await panel.setInputFiles('#images', { name: 'result.png', mimeType: image.mimeType, buffer: Buffer.from(image.base64, 'base64') });
       }

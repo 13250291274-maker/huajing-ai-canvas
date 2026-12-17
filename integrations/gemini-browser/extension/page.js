@@ -100,11 +100,18 @@ async function geminiPage(action, expected, draft) {
         } catch {}
       }
     }
+    const partsText = parts.map(p => (p.innerText || p.textContent || '').trim()).filter(Boolean).join('\n\n');
+    let fallbackText = '';
+    if (!selected && !partsText) {
+      const answerClone = answer.cloneNode(true);
+      answerClone.querySelectorAll('button, mat-icon, [role="button"], script, style, svg, [aria-hidden="true"]').forEach(el => el.remove());
+      fallbackText = (answerClone.innerText || answerClone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+    }
     return {
       snap,
       text,
       visibleRefs,
-      reply: selected || parts.map(p => p.innerText.trim()).filter(Boolean).join('\\n\\n'),
+      reply: selected || partsText || fallbackText,
       capturedImages
     };
   }
@@ -113,9 +120,16 @@ async function geminiPage(action, expected, draft) {
   if (generating()) return error('检测到 Gemini 正在生成回复，请等待生成结束后再填入');
   const content = el => compact(el?.value ?? el?.innerText);
   const attachments = () => {
-    const cards = all('file-chip,file-preview,attachment-preview,uploader-file-preview,[data-test-id="file-preview"],[data-test-id="attachment-preview"],.attachment-preview,.file-preview,.image-preview,.uploaded-file', area);
-    const remove = all('button[aria-label*="Remove file" i],button[aria-label*="Remove image" i],button[aria-label*="删除文件"],button[aria-label*="移除图片"],button[aria-label*="删除图片"],button[data-test-id*="remove-file"]', area);
-    return Math.max(cards.length, remove.length);
+    const cards = all('file-chip,file-preview,attachment-preview,uploader-file-preview,[data-test-id="file-preview"],[data-test-id="attachment-preview"],[data-test-id*="image-preview"],.attachment-preview,.file-preview,.image-preview,.uploaded-file', area);
+    const remove = all('button[aria-label*="Remove" i],button[aria-label*="删除"],button[aria-label*="移除"],button[data-test-id*="remove-file"],button[data-test-id*="cancel-upload"]', area);
+    const thumbs = [...area.querySelectorAll('img')].filter(img => {
+      if (!visible(img)) return false;
+      const alt = (img.getAttribute('alt') || '').trim();
+      if (/^(?:avatar|profile|logo|icon|头像)$/i.test(alt)) return false;
+      const rect = img.getBoundingClientRect();
+      return rect.width >= 32 && rect.height >= 32;
+    });
+    return Math.max(cards.length, remove.length, thumbs.length);
   };
   const loading = () => all('[role="progressbar"],[aria-busy="true"],mat-spinner,mat-progress-spinner', area).length > 0;
   if (action === 'fill') {

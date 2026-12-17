@@ -798,6 +798,7 @@ export function createRecipePanel({
     function ingestFiles(fileList) {
       const files = Array.from(fileList || []).filter((file) => file && typeof file.name === "string");
       if (!files.length) return;
+      for (const entry of draft.batchItems) if (entry.file && entry.thumbnailUrl) globalThis.URL?.revokeObjectURL?.(entry.thumbnailUrl);
       draft.batchItems = files.map((file, idx) => {
         let thumbnailUrl = null;
         try {
@@ -859,6 +860,7 @@ export function createRecipePanel({
             itemId: item.itemId || `group-${idx + 1}`,
             sourceName: item.sourceName || item.title || `画布原图-${idx + 1}`,
             productName: item.productName || item.title || `画布原图-${idx + 1}`,
+            projectId:item.projectId, nodeId:item.nodeId,
             sourceAssetId: item.sourceAssetId || item.assetId || null,
             thumbnailUrl: item.thumbnailUrl || null
           }));
@@ -868,6 +870,7 @@ export function createRecipePanel({
       dropZone.append(groupSelect, importGroupBtn);
     }
 
+    dropZone.append(createEl(document,"p","wb-content__copy","批量上传的原图将保存在本地收藏中，重复素材会复用。"));
     const startBatchBtn = createEl(document, "button", "wb-button", `套用配方批量生成 (${draft.batchItems.length} 张商品图)`);
     startBatchBtn.type = "button";
     startBatchBtn.setAttribute("data-action", "start-recipe-batch");
@@ -1148,7 +1151,7 @@ export function createRecipePanel({
         for (const [val, text] of [
           ["", "请选择扩展填充方式（必须显式选择）"],
           ["ai-outpaint", "AI 扩图补齐超出区域"],
-          ["smart-pad", "智能留白 / 延展背景"]
+          ["smart-pad", "本地白底留白（不消耗生成额度）"]
         ]) {
           const opt = createEl(document, "option", "", text);
           opt.value = val;
@@ -1192,7 +1195,7 @@ export function createRecipePanel({
           "p",
           "wb-content__copy",
           !draft.fissionFillMode
-            ? "提示：请先明确选择「AI 扩图补齐」或「智能留白 / 延展背景」，系统不会静默替您决定。"
+            ? "提示：请先明确选择「AI 扩图补齐」或「本地白底留白（不消耗生成额度）」，系统不会静默替您决定。"
             : previewError
               ? previewError
               : previewPlan?.hasOverflow

@@ -1,3 +1,4 @@
+import { createAssistantPanel } from "./assistantPanel.mjs";
 import { WORKBENCH_VIEWS } from "./router.mjs";
 import { createBatchPlan } from "../domain/batchPlanner.mjs";
 import { createStudioPanels } from "./studioPanels.mjs";
@@ -116,7 +117,7 @@ export function createWorkbenchShell({
   const navList = createElement(document, "nav", "wb-nav-list");
   navList.setAttribute("aria-label", "工作台栏目");
   const navButtons = new Map();
-  const collapsedViewLabels = { canvas: "画", gallery: "图", tasks: "任", batches: "批", workflows: "流", creative: "创", assets: "素", exports: "出", backup: "备", refinement: "精" };
+  const collapsedViewLabels = { canvas: "画", assistant: "AI", gallery: "图", tasks: "任", batches: "批", workflows: "流", creative: "创", assets: "素", exports: "出", backup: "备", refinement: "精" };
   for (const view of WORKBENCH_VIEWS) {
     const button = createButton(document, "navigate", view.label, "wb-nav-button");
     button.setAttribute("data-view", view.id);
@@ -235,6 +236,7 @@ export function createWorkbenchShell({
   const creativeFlowPanel = createCreativeFlowPanel({ document, onAction: onStudioAction });
   const refinementPanel = createRefinementPanel({ document, onAction: onStudioAction, onStatus: setStatus });
   const galleryPanel = createGalleryPanel({ document, onAction: onStudioAction });
+  const assistantPanel = createAssistantPanel({document,onAction:onStudioAction});
   const recipePanel = createRecipePanel({ document, onAction: onStudioAction });
   const textLayerPanel = createTextLayerPanel({ document, onAction: onStudioAction });
 
@@ -486,8 +488,16 @@ export function createWorkbenchShell({
     viewTitle.textContent = view.label;
     if (state.view !== "gallery") galleryPanel.dispose();
     if (state.view !== "creative") creativeStudioPanel.dispose();
-    content.replaceChildren();
-    if (state.view === "canvas") {
+    element.dataset.assistant = String(state.view==="assistant");
+    if (state.view === "assistant") {
+      assistantPanel.mount(content,currentProject,isOpen);
+    } else {
+      assistantPanel.unmount();
+      content.replaceChildren();
+    }
+    if (state.view === "assistant") {
+      // Keep the editor mounted through asynchronous workbench refreshes.
+    } else if (state.view === "canvas") {
       content.append(
         createElement(document, "h2", "wb-content__title", currentProject?.name || "尚未打开画布"),
         createElement(document, "p", "wb-content__copy", currentProject
@@ -1219,6 +1229,7 @@ export function createWorkbenchShell({
   function close() {
     if (!isOpen) return;
     isOpen = false;
+    assistantPanel.unmount();
     galleryPanel.dispose();
     creativeStudioPanel.dispose();
     element.hidden = true;

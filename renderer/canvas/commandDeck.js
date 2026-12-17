@@ -948,14 +948,16 @@
     { id: "batch-selected", label: "批量运行选中任务", hint: "提交当前选中任务", keywords: "批量 运行 选中任务 batch", run: () => clickExisting(".jsb-batch-toolbar__button", "未找到批量运行入口") },
     { id: "toggle-director", label: "开启/关闭完成播报", hint: "语音汇总本批结果", keywords: "播报 语音 静音 director 汇总", run: () => setDirectorMuted(!state.directorMuted) },
     // [升级] 一键导出后台诊断日志：排障时不用再让用户去翻 %APPDATA% 找存储文件。
-    { id: "export-diagnostics", label: "导出诊断日志", hint: "保存后台运行日志（排障用）", keywords: "诊断 日志 排障 diag log", run: exportDiagnostics }
+    { id: "assistant-v3", label: "打开 AI 创作助手", hint: "拆分镜头与制作套图", keywords: "商品 套图 生成 助手", run: () => clickExisting("#huajing-assistant-open","助手还未就绪") },
+    { id: "safe-diagnostics", label: "导出脱敏诊断", hint: "仅保存队列数量、失败数与回传阶段统计", keywords: "诊断 反馈 diag", run: () => exportDiagnostics(true) },
+    { id: "export-diagnostics", label: "导出诊断日志", hint: "含任务标识，仅供本机排障", keywords: "诊断 日志 排障 diag log", run: () => exportDiagnostics(false) }
   ];
 
   /**
    * [升级] 导出后台诊断日志。
    * 向后台索取运行日志，拼成 JSON 后交给主进程下载到用户的下载目录。
    */
-  async function exportDiagnostics() {
+  async function exportDiagnostics(summaryOnly=false) {
     let payload;
     try {
       payload = await sendRuntime({ type: "GET_DIAGNOSTICS" });
@@ -969,7 +971,7 @@
     }
     const entries = Array.isArray(payload.entries) ? payload.entries : [];
     const returnTrace = Array.isArray(payload.returnTrace) ? payload.returnTrace : [];
-    if (!entries.length && !returnTrace.length) {
+    if (!summaryOnly && !entries.length && !returnTrace.length) {
       toast("暂无诊断日志：先运行一次任务再来导出。");
       return;
     }
@@ -978,14 +980,14 @@
     const name = typeof sanitizeFilenameText === "function"
       ? sanitizeFilenameText("jsb-diagnostics", 40)
       : "jsb-diagnostics";
-    const text = JSON.stringify({ exportedAt: payload.exportedAt, queue: payload.queue, entries, returnTrace }, null, 2);
+    const text = JSON.stringify(summaryOnly ? globalThis.__hjCanvasV3.diagnosticSummary(payload) : { exportedAt: payload.exportedAt, queue: payload.queue, entries, returnTrace }, null, 2);
     try {
       await chrome.downloads.download({
         url: `data:application/json;charset=utf-8,${encodeURIComponent(text)}`,
-        filename: `${name}-${stamp}.json`,
+        filename: `${name}-${summaryOnly ? "summary-" : ""}${stamp}.json`,
         saveAs: true
       });
-      toast(`诊断日志已导出（${entries.length + returnTrace.length} 条）`);
+      toast(summaryOnly ? "已导出脱敏诊断统计。" : `诊断日志已导出（${entries.length + returnTrace.length} 条）`);
     } catch (error) {
       toast(`导出失败：${error instanceof Error ? error.message : String(error)}`);
     }

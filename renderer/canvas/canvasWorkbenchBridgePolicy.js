@@ -14,14 +14,22 @@
     let pendingCount = 0;
     let revision = 0;
 
+    function signal(writing) {
+      if (typeof global.CustomEvent === "function" && typeof global.dispatchEvent === "function") {
+        global.dispatchEvent(new global.CustomEvent("huajing-project-write", { detail: writing }));
+      }
+    }
+
     function begin() {
       pendingCount += 1;
+      if (pendingCount === 1) signal(true);
       revision += 1;
       let active = true;
       return () => {
         if (!active) return;
         active = false;
         pendingCount -= 1;
+        if (pendingCount === 0) signal(false);
       };
     }
 

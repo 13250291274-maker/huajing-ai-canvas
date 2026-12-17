@@ -82,6 +82,7 @@ export function planRecipeBatch({
       idempotencyKey,
       order: idx + 1,
       sourceName,
+      reference: item.reference || null,
       productDir,
       thumbnailUrl: typeof item?.thumbnailUrl === "string" ? item.thumbnailUrl : null,
       sourceAssetId: typeof item?.sourceAssetId === "string" ? item.sourceAssetId : null,

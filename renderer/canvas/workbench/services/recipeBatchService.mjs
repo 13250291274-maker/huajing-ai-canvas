@@ -43,6 +43,7 @@ function computeBatchRunStatus(items = [], { pausedEarly = false } = {}) {
   if (list.some((item) => item.stage === "submission-unknown")) return "submission-unknown";
   if (list.length > 0 && list.every((item) => item.stage === "cancelled")) return "cancelled";
   if (list.length > 0 && list.every((item) => item.stage === "completed" || item.stage === "cancelled")) return "completed";
+  if (list.some(item => item.stage === "generating")) return "running";
   if (list.some((item) => item.stage === "failed")) return "partial-failed";
   if (list.some((item) => item.stage === "paused" || item.stage === "pending")) return "paused";
   return "completed";
@@ -50,13 +51,9 @@ function computeBatchRunStatus(items = [], { pausedEarly = false } = {}) {
 
 export function createRecipeBatchService({
   recipeStore,
-  submitProductGeneration = async ({ item, recipe }) => ({
-    status: "completed",
-    projectId: `proj-${item.itemId}`,
-    taskId: `task-${item.itemId}`,
-    runId: `run-${item.itemId}`,
-    outputAssetIds: [item.sourceAssetId || `out-${item.itemId}`]
-  }),
+  submitProductGeneration = async () => { throw new Error("生图服务尚未启动。"); },
+  inspectGeneration = null,
+  resolveReference = null,
   runProductRefinement = null,
   exportBatchAssets = null,
   onItemCompleted = null,
@@ -155,9 +152,17 @@ export function createRecipeBatchService({
     for (const item of Array.isArray(items) ? items : []) {
       assertNotTextCompositeForAI(item);
     }
-    const sanitizedItems = stripTextLayersFromAiPayload(items);
     const recipe = await findRecipeOrSample(recipeId);
     if (!recipe) throw new RangeError("找不到指定创作配方。");
+    if (resolveReference && recipe.generation.outputsPerItem!==1) throw Error("请使用每项一张的配方，或用创作助手分别规划多个镜头。");
+    const sanitizedItems = stripTextLayersFromAiPayload(items);
+    if (resolveReference && Array.isArray(items)) {
+      if (items.length > 200) throw new Error("请分批导入，每次最多 200 张。");
+      for (const [index,input] of items.entries()) {
+        const ref = await resolveReference(input);
+        Object.assign(sanitizedItems[index],{reference:ref,sourceAssetId:ref.assetId,thumbnailUrl:null});
+      }
+    }
     const runId = batchRunId || newId("rbatch");
     const planned = planRecipeBatch({
       batchRunId: runId,
@@ -171,7 +176,7 @@ export function createRecipeBatchService({
 
   async function listBatches() {
     const runs = await recipeStore.listRecipeBatchRuns();
-    return Promise.all((Array.isArray(runs) ? runs : []).map(async (run) => ({
+    return Promise.all((Array.isArray(runs) ? runs : []).filter(run => run.origin !== "assistant-v3").map(async (run) => ({
       ...run,
       items: await recipeStore.listRecipeBatchItems(run.batchRunId)
     })));
@@ -201,10 +206,10 @@ export function createRecipeBatchService({
   async function startOrResumeBatch(batchRunId, { retryFailedOnly = false, targetItemId = null } = {}) {
     if (activeRuns.has(batchRunId)) throw new Error("当前配方批次正在运行，不能并行启动。");
     const batchRun = await recipeStore.getRecipeBatchRun(batchRunId);
-    if (!batchRun) throw new RangeError("找不到配方批量任务。");
+    if (!batchRun || batchRun.origin==="assistant-v3") throw new RangeError("找不到配方批量任务。");
     const recipe = validateCreationRecipe(batchRun.recipeSnapshot);
     const items = await recipeStore.listRecipeBatchItems(batchRunId);
-
+    if (activeRuns.has(batchRunId)) throw new Error("批次正在运行。");
     pauseRequests.delete(batchRunId);
     activeRuns.add(batchRunId);
     let pausedEarly = false;
@@ -216,9 +221,13 @@ export function createRecipeBatchService({
           break;
         }
         if (targetItemId && item.itemId !== targetItemId) continue;
+        if (item.stage==="generating" || (item.stage==="failed" && !targetItemId && !retryFailedOnly)) continue;
         if (!canResumeRecipeItemStage(item.stage)) continue;
         if (retryFailedOnly && item.stage !== "failed") continue;
 
+        const latest=(await recipeStore.listRecipeBatchItems(batchRunId)).find(x=>x.itemId===item.itemId);
+        if (!latest || latest.stage !== item.stage) continue;
+        if (pauseRequests.has(batchRunId)) { pausedEarly=true; break; }
         const cancelKey = itemKeyFor(batchRunId, item.itemId);
         const idempotencyKey = item.idempotencyKey || `recipe-item:${batchRunId}:${item.itemId}`;
         let currentItem = item;
@@ -266,7 +275,14 @@ export function createRecipeBatchService({
             });
             continue;
           }
-          if (!genResult || genResult.status === "submission-unknown") {
+          if (["queued","running"].includes(genResult?.status)) {
+            await recipeStore.updateRecipeBatchItem(batchRunId, currentItem.itemId, {
+              stage:"generating",projectId:genResult.projectId,taskId:genResult.taskId,runId:genResult.runId
+            });
+            continue;
+          }
+          if (!genResult || genResult.status === "submission-unknown" ||
+            (genResult.status !== "failed" && (genResult.status !== "completed" || !genResult.outputAssetIds?.length))) {
             await recipeStore.updateRecipeBatchItem(batchRunId, currentItem.itemId, {
               stage: "submission-unknown",
               projectId: genResult?.projectId ?? currentItem.projectId,
@@ -289,6 +305,7 @@ export function createRecipeBatchService({
           }
           currentItem = await recipeStore.updateRecipeBatchItem(batchRunId, currentItem.itemId, {
             stage: recipe.refinement.enabled ? "refining" : "completed",
+            localFavorite:genResult.localFavorite===true,
             projectId: genResult.projectId ?? currentItem.projectId,
             taskId: genResult.taskId ?? currentItem.taskId,
             runId: genResult.runId ?? currentItem.runId,
@@ -422,7 +439,7 @@ export function createRecipeBatchService({
     if (inFlight && !confirmedMayHaveCharged) {
       return { status: "needs-confirmation", warning: IN_FLIGHT_CANCEL_WARNING, item };
     }
-    if (item.stage === "generating") {
+    if (item.stage === "generating" && activeRuns.has(batchRunId)) {
       inFlightCancels.add(itemKeyFor(batchRunId, itemId));
     }
     const updatedItem = await recipeStore.updateRecipeBatchItem(batchRunId, itemId, {
@@ -489,10 +506,44 @@ export function createRecipeBatchService({
     });
   }
 
+  const syncing = new Map();
+  async function reconcile(run) {
+    if (!inspectGeneration || activeRuns.has(run.batchRunId)) return;
+    const items = await recipeStore.listRecipeBatchItems(run.batchRunId);
+    let changed = false;
+    for (const item of items) {
+      if (!["generating","submission-unknown"].includes(item.stage) || !item.runId || !item.projectId || !item.taskId) continue;
+      const state = await inspectGeneration(item);
+      const stage = ["queued","running"].includes(state.status) ? "generating" : state.status;
+      if (stage === item.stage || (stage==="completed" && !state.outputAssetIds?.length)) continue;
+      const latest=(await recipeStore.listRecipeBatchItems(run.batchRunId)).find(i=>i.itemId===item.itemId);
+      if (latest?.stage!==item.stage || latest?.runId!==item.runId) continue;
+      const saved=await recipeStore.updateRecipeBatchItem(run.batchRunId,item.itemId,{
+        stage,error:state.error || null,outputAssetIds:state.outputAssetIds || []
+      });
+      if (stage==="completed") await notifyCompletedItem(run,saved,run.recipeSnapshot);
+      changed=true;
+    }
+    if (changed) {
+      const rows=await recipeStore.listRecipeBatchItems(run.batchRunId);
+      await recipeStore.updateRecipeBatchRun(run.batchRunId,{status:computeBatchRunStatus(rows)});
+    }
+  }
+  async function refreshPending(projectId) {
+    if (!inspectGeneration) return;
+    for (const run of (await recipeStore.listRecipeBatchRuns()) || []) {
+      if (run.origin==="assistant-v3" || !["running","paused","submission-unknown","partial-failed"].includes(run.status)) continue;
+      if (projectId && !(await recipeStore.listRecipeBatchItems(run.batchRunId)).some(item=>item.projectId===projectId)) continue;
+      if (!syncing.has(run.batchRunId)) syncing.set(run.batchRunId,reconcile(run).finally(()=>syncing.delete(run.batchRunId)));
+      await syncing.get(run.batchRunId);
+    }
+  }
+
   async function restore() {
     const runs = await recipeStore.listRecipeBatchRuns();
     const restored = [];
     for (const run of Array.isArray(runs) ? runs : []) {
+      if (run.origin==="assistant-v3") continue;
       const items = await recipeStore.listRecipeBatchItems(run.batchRunId);
       for (const item of items) {
         if (item.stage === "generating") {
@@ -509,6 +560,7 @@ export function createRecipeBatchService({
       }
       restored.push(run.batchRunId);
     }
+    await refreshPending();
     return restored;
   }
 
@@ -542,10 +594,11 @@ export function createRecipeBatchService({
       createdAt: ts,
       updatedAt: ts
     });
+    const reference = resolveReference ? await resolveReference(cleanSource) : null;
     const planned = planRecipeBatch({
       batchRunId: runId,
       recipe,
-      items: buildFissionBatchItems(plan),
+      items: buildFissionBatchItems(plan).map(item=>({...item,reference})),
       now
     });
     return recipeStore.createRecipeBatchRun(planned.batchRun, planned.items);
@@ -573,6 +626,7 @@ export function createRecipeBatchService({
     cancelBatchItem,
     retryFailedItems,
     exportBatchByProduct,
+    refreshPending,
     restore
   });
 }

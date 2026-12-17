@@ -19,7 +19,7 @@ test("router preserves project context, filters, and selection across view navig
   router.navigate("tasks");
   router.navigate("workflows");
 
-  assert.deepEqual(WORKBENCH_VIEWS.map((view) => view.id), ["canvas", "gallery", "tasks", "batches", "workflows", "creative", "assets", "exports", "backup", "refinement"]);
+  assert.deepEqual(WORKBENCH_VIEWS.map((view) => view.id), ["canvas", "assistant", "gallery", "tasks", "batches", "workflows", "creative", "assets", "exports", "backup", "refinement"]);
   assert.deepEqual(router.getState(), {
     view: "workflows",
     projectId: "project-1",
