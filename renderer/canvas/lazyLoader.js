@@ -237,7 +237,8 @@
     const doc = global.document;
     if (!doc?.addEventListener) return;
     const handler = () => {
-      injectDeferredStyles();
+      // ensureAll owns style injection. Moving loaded theme links again on
+      // pointerdown can shift the toolbar before the matching pointerup.
       void ensureAll();
     };
     ["pointerdown", "keydown", "touchstart"].forEach((type) => {

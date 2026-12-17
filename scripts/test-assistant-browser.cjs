@@ -15,6 +15,8 @@ async function test(){
     return r.fulfill({path:file,...(/\.m?js$/.test(file)?{contentType:"text/javascript; charset=utf-8"}:{})});
   });
   await page.addInitScript(()=>{
+    // The optional empty-canvas guide is delayed and unrelated to assistant readiness.
+    localStorage.setItem("jsb-guide-dismissed", "1");
     window.calls=[]; window.exportsDone=[];
     const settings={local:{},session:{}};
     window.jsbDesktop={
@@ -59,7 +61,14 @@ async function test(){
       window.__jsbCanvasWorkbenchBridge={...bridge,queryProject:async id=>id&&id===window.mockProject?.id?window.mockProject:bridge.queryProject(id)};
       window.imageBlob=await (await fetch("/brand-logo.png")).blob();
     });
-    await click("知道了");await page.waitForTimeout(350);await page.locator("#huajing-assistant-open").click();await click("试用示例");
+    // The first pointerdown can otherwise rearrange the toolbar before pointerup.
+    await page.evaluate(async () => {
+      await window.__jsbLazy.ensureAll();
+      await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    await page.locator("#huajing-assistant-open").click();
+    await click("试用示例");
     await page.locator(".ha-studio input[type=file]").first().setInputFiles(path.join(root,"brand-logo.png"));
     await page.waitForSelector(".ha-source img");
     await click("本地拆解");

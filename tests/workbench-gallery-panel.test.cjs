@@ -551,3 +551,282 @@ test("gallery defaults to masonry layout, supports thumbnail sizing, direct fram
 
   panel.dispose();
 });
+
+function choose(container, index) {
+  const box = container.querySelectorAll("[data-gallery-select]")[index];
+  box.checked = true;
+  box.dispatchEvent({ type: "change" });
+}
+
+async function comparePair(onAction, second = projectResult("after")) {
+  const context = await createPanel({
+    data: galleryData({ results: [projectResult("before"), second] }),
+    onAction
+  });
+  const { container } = context;
+  choose(container, 0);
+  choose(container, 1);
+  const control = name => container.querySelector('[data-gallery-compare="' + name + '"]');
+  await container.querySelector('[data-action="compare-gallery-selection"]').click();
+  return { ...context, control };
+}
+
+function decode(image, width = 1600, height = 900) {
+  image.naturalWidth = width;
+  image.naturalHeight = height;
+  image.dispatchEvent({ type: "load" });
+}
+
+test("comparison stays open on arrows, slider clamps and swapping preserves identities and reference order", async () => {
+  const { container, actions, control, document, panel } = await comparePair(
+    (action, { item }) => action === "load-gallery-original" ? "blob:" + item.assetId : undefined
+  );
+  const key = (key, shiftKey = false) => document.dispatchEvent({ type: "keydown", key, shiftKey });
+  const images = container.querySelectorAll("[data-gallery-original]");
+  const slider = container.querySelector('[role="slider"]');
+  assert.equal(container.querySelector("[data-gallery-next]"), null);
+  key("ArrowRight");
+  assert.equal(control("wipe").disabled, true);
+  decode(images[0]);
+  assert.equal(control("wipe").disabled, true);
+  decode(images[1]);
+  await control("wipe").click();
+  key("ArrowRight", true);
+  assert.equal(slider.getAttribute("aria-valuenow"), "60");
+  key("End");
+  key("ArrowRight");
+  assert.equal(slider.getAttribute("aria-valuenow"), "100");
+  key("Home");
+  key("ArrowLeft");
+  assert.equal(slider.getAttribute("aria-valuenow"), "0");
+  slider.dispatchEvent({ type: "dblclick" });
+  assert.equal(slider.getAttribute("aria-valuenow"), "50");
+  await control("swap").click();
+  assert.equal(container.querySelector('[data-side="left"]').querySelector("[data-gallery-original]"), images[1]);
+  assert.equal(actions.filter(x => x.action === "load-gallery-original").length, 2);
+  await container.querySelector("[data-gallery-viewer]").querySelector('[data-action="send-gallery-to-canvas"]').click();
+  assert.deepEqual(actions.at(-1).payload.items.map(x => x.resultId), ["after", "before"]);
+  assert.equal(document.listenerCount("keydown"), 0);
+  panel.dispose();
+});
+
+test("original read and decode failures retry only the affected slot without submitting a task", async () => {
+  let attempts = 0;
+  const { container, actions, control, panel } = await comparePair((action, { item }) => {
+    if (action !== "load-gallery-original") return;
+    if (item.resultId === "before" && ++attempts === 1) throw Error("unavailable");
+    return new Blob(["png"]);
+  });
+  const retry = container.querySelector("[data-gallery-retry]");
+  assert.equal(retry.hidden, false);
+  decode(container.querySelector("[data-gallery-original]"));
+  await retry.click();
+  const image = container.querySelector("[data-gallery-original]");
+  image.dispatchEvent({ type: "error" });
+  assert.equal(control("wipe").disabled, true);
+  assert.equal(retry.hidden, false);
+  await retry.click();
+  decode(image);
+  assert.equal(control("wipe").disabled, false);
+  assert.deepEqual(actions.filter(x => x.action !== "invalidate-export-plan").map(x => [x.action, x.payload.item.resultId]), [
+    ["load-gallery-original", "before"], ["load-gallery-original", "after"],
+    ["load-gallery-original", "before"], ["load-gallery-original", "before"]
+  ]);
+  panel.dispose();
+});
+
+test("pick after swap updates checkboxes and export, text composites stay out of reference actions", async () => {
+  const { container, control, actions, panel } = await comparePair(action => {
+    if (action === "load-gallery-original") return "blob:test";
+    if (action === "prepare-export") return { valid: true, itemCount: 1 };
+  }, projectResult("after", { isTextComposite: true }));
+  for (const image of container.querySelectorAll("[data-gallery-original]")) decode(image);
+  assert.equal(container.querySelector("[data-gallery-viewer]").querySelector('[data-action="send-gallery-to-canvas"]'), null);
+  await control("swap").click();
+  await control("pick-B").click();
+  assert.equal(container.querySelector("[data-gallery-viewer]"), null);
+  assert.deepEqual(container.querySelectorAll("[data-gallery-select]").map(box => box.checked), [false, true]);
+  assert.equal(container.querySelector('[data-action="send-gallery-selection-to-canvas"]').disabled, true);
+  await container.querySelector('[data-action="prepare-export"]').click();
+  assert.deepEqual(actions.at(-1).payload.assetIds, ["asset-after"]);
+  await container.querySelector('[data-action="clear-gallery-selection"]').click();
+  assert.equal(container.querySelector("[data-gallery-export-plan]"), null);
+  assert.equal(container.querySelector("[data-gallery-selection-count]").textContent, "已选 0 项");
+  panel.dispose();
+});
+
+test("changing selection while an export preview is pending cannot restore a stale run button", async () => {
+  const pending = Promise.withResolvers();
+  const { container, panel } = await createPanel({
+    data: galleryData({ results: [projectResult("initial"), projectResult("new")] }),
+    onAction: action => action === "prepare-export" ? pending.promise : undefined
+  });
+  choose(container, 0);
+  const preview = container.querySelector('[data-action="prepare-export"]').click();
+  choose(container, 1);
+  pending.resolve({ valid: true, items: [{ assetId: "asset-initial" }] });
+  await preview;
+  assert.equal(container.querySelector('[data-action="run-export"]'), null);
+  assert.equal(container.querySelector('[data-action="prepare-export"]').disabled, false);
+  panel.dispose();
+});
+
+test("comparison pick and clear work across pages even when the chosen item is not visible", async () => {
+  const { container, panel, actions } = await createPanel({
+    data: galleryData({ results: [projectResult("first")] }),
+    onAction: action => action === "load-gallery-original" ? "blob:test" : undefined
+  });
+  choose(container, 0);
+  panel.render(container, galleryData({ results: [projectResult("second")] }));
+  choose(container, 0);
+  await container.querySelector('[data-action="compare-gallery-selection"]').click();
+  for (const image of container.querySelectorAll("[data-gallery-original]")) decode(image);
+  await container.querySelector('[data-gallery-compare="pick-A"]').click();
+  assert.equal(container.querySelector("[data-gallery-select]").checked, false);
+  await container.querySelector('[data-action="send-gallery-selection-to-canvas"]').click();
+  assert.equal(actions.at(-1).payload.items[0].resultId, "first");
+  await container.querySelector('[data-action="clear-gallery-selection"]').click();
+  panel.render(container, galleryData({ results: [projectResult("first")] }));
+  assert.equal(container.querySelector("[data-gallery-select]").checked, false);
+  panel.dispose();
+});
+
+test("page actions respect filters, exclude invalid images, preserve earlier picks and invalidate once", async () => {
+  const { container, actions, panel } = await createPanel({
+    data: galleryData({ results: [projectResult("1"), projectResult("bad", { missing: true }),
+      projectResult("2"), projectResult("video", { type: "video" })], favorites: [favorite("saved")] }),
+    onAction: action => action === "prepare-export" ? { valid: true, itemCount: 3 } : undefined
+  });
+  choose(container, 4);
+  await container.querySelector('[data-gallery-filter="results"]').click();
+  const before = actions.length;
+  await container.querySelector('[data-action="select-gallery-page"]').click();
+  assert.equal(actions.length, before + 1);
+  assert.deepEqual(container.querySelectorAll("[data-gallery-select]").map(box => box.checked), [true, false, true, false]);
+  assert.equal(container.querySelector("[data-gallery-selection-count]").textContent, "已选 3 项");
+  await container.querySelector('[data-action="prepare-export"]').click();
+  assert.deepEqual(actions.at(-1).payload.assetIds, ["asset-saved", "asset-1", "asset-2"]);
+  await container.querySelector('[data-action="invert-gallery-page"]').click();
+  assert.equal(container.querySelector("[data-gallery-selection-count]").textContent, "已选 1 项");
+  assert.equal(container.querySelector("[data-gallery-export-plan]"), null);
+  await container.querySelector('[data-gallery-filter="favorites"]').click();
+  assert.equal(container.querySelector("[data-gallery-select]").checked, true);
+  panel.dispose();
+});
+
+test("gallery freezes export options, folds duplicate references and blocks empty exports", async () => {
+  const { container, actions, panel } = await createPanel({
+    data: galleryData({ results: [projectResult("a"), projectResult("b", { assetId: "asset-a" })] }),
+    onAction: action => action === "prepare-export" ? { valid: true, itemCount: 0, missing: [{ assetId: "asset-a", reason: "no asset" }] } : undefined
+  });
+  const set = (key, value, type = "change") => {
+    const input = container.querySelector('[data-export-field="' + key + '"]');
+    input.value = value;
+    input.dispatchEvent({ type });
+  };
+  await container.querySelector('[data-action="select-gallery-page"]').click();
+  set("outputName", "海报", "input");
+  set("mode", "zip");
+  set("missingPolicy", "skip");
+  set("naming", "serial");
+  set("start", "0", "input");
+  const prepare = container.querySelector('[data-action="prepare-export"]');
+  await prepare.click();
+  assert.equal(actions.some(e => e.action === "prepare-export"), false);
+  set("start", "18", "input");
+  await prepare.click();
+  const payload = actions.at(-1).payload;
+  assert.deepEqual(payload.assetIds, ["asset-a"]);
+  assert.equal(payload.assets[0].resultId, "a");
+  assert.equal(payload.outputName, "海报");
+  assert.equal(payload.serialStart, 18);
+  assert.equal(payload.mode, "zip");
+  assert.equal(payload.includePrompts, false);
+  assert.equal(payload.missingPolicy, "skip");
+  assert.equal(container.querySelector('[data-action="run-export"]'), null);
+  assert.ok(container.querySelector("[data-gallery-export-plan]"));
+  set("mode", "directory");
+  assert.equal(container.querySelector("[data-gallery-export-plan]"), null);
+  panel.dispose();
+});
+
+test("file preview grows in bounded pages and settings changes supersede pending previews", async () => {
+  const pending = Promise.withResolvers();
+  let attempts = 0;
+  const { container, panel } = await createPanel({
+    data: galleryData({ results: Array.from({ length: 53 }, (_, i) => projectResult(String(i))) }),
+    onAction(action, payload) {
+      if (action !== "prepare-export") return;
+      if (++attempts === 1) return pending.promise;
+      return { valid: true, itemCount: 53, items: payload.assetIds.map(assetId => ({ assetId, fileName: assetId + ".png" })) };
+    }
+  });
+  await container.querySelector('[data-action="select-gallery-page"]').click();
+  const preview = container.querySelector('[data-action="prepare-export"]');
+  const old = preview.click();
+  const prompts = container.querySelector('[data-export-field="includePrompts"]');
+  prompts.checked = true;
+  prompts.dispatchEvent({ type: "change" });
+  await preview.click();
+  pending.resolve({ valid: true, itemCount: 1 });
+  await old;
+  const list = container.querySelector(".wb-export-files");
+  assert.equal(list.children.length, 50);
+  await container.querySelector("[data-gallery-export-plan]").querySelector("button").click();
+  assert.equal(list.children.length, 53);
+  panel.dispose();
+});
+
+test("refreshing a selected result with a replacement asset drops its old selection and pending plan", async () => {
+  const pending = Promise.withResolvers();
+  const { container, actions, panel } = await createPanel({
+    data: galleryData({ results: [projectResult("id")] }),
+    onAction: action => action === "prepare-export" ? pending.promise : undefined
+  });
+  choose(container, 0);
+  const preview = container.querySelector('[data-action="prepare-export"]').click();
+  panel.render(container, galleryData({ results: [projectResult("id", { assetId: "replacement" })] }));
+  pending.resolve({ valid: true, itemCount: 1 });
+  await preview;
+  assert.equal(actions.at(-1).action, "invalidate-export-plan");
+  assert.equal(container.querySelector("[data-gallery-select]").checked, false);
+  assert.equal(container.querySelector("[data-gallery-export-plan]"), null);
+  panel.dispose();
+});
+
+test("review moves across 24-item pages, removes one entry and preserves the order after returning", async () => {
+  const results = Array.from({ length: 25 }, (_, i) => projectResult(String(i)));
+  const { container, panel, actions } = await createPanel({
+    data: galleryData({ results }),
+    onAction: action => action === "prepare-export" ? { valid: true, itemCount: 24 } : undefined
+  });
+  const click = name => container.querySelector(`[data-action="${name}"]`).click();
+  await click("select-gallery-page");
+  await click("review-gallery-selection");
+  assert.equal(container.querySelectorAll("[data-gallery-item]").length, 24);
+  await container.querySelectorAll('[data-gallery-order="down"]').at(-1).click();
+  assert.equal(container.querySelector("[data-gallery-item]").getAttribute("data-gallery-item"), results[23].id);
+  await container.querySelector('[data-gallery-order="first"]').click();
+  assert.equal(container.querySelector("[data-gallery-item]").getAttribute("data-gallery-item"), results[23].id);
+  await container.querySelectorAll('[data-gallery-order="remove"]')[1].click();
+  await click("review-gallery-selection");
+  assert.equal(container.querySelector("[data-gallery-select]").checked, false);
+  await click("prepare-export");
+  assert.deepEqual(actions.at(-1).payload.assetIds, ["asset-23", ...results.slice(1, 23).map(r => r.assetId), "asset-24"]);
+  panel.dispose();
+});
+
+test("switching projects clears previous picks and blocks reuse of their preview", async () => {
+  const { container, panel } = await createPanel({
+    data: galleryData({ results: [projectResult("a")] }),
+    onAction: action => action === "prepare-export" ? { valid: true, itemCount: 1 } : undefined
+  });
+  choose(container, 0);
+  await container.querySelector('[data-action="prepare-export"]').click();
+  await container.querySelector('[data-action="review-gallery-selection"]').click();
+  panel.render(container, { ...galleryData({ results: [projectResult("b", { projectId: "p2" })] }), currentProjectId: "p2" });
+  assert.equal(container.querySelector("[data-gallery-selection-count]").textContent, "已选 0 项");
+  assert.equal(container.querySelector("[data-gallery-export-plan]"), null);
+  assert.equal(container.querySelector("[data-gallery-select]").checked, false);
+  panel.dispose();
+});

@@ -693,3 +693,49 @@ test("reports the actual metadata and Blob objects removed after an unblocked cl
   assert.equal(harness.favorites.has(favorite.id), false);
   assert.equal(harness.favoriteBlobs.has(favorite.id), false);
 });
+
+test("search combines full-width words, project titles, prompt fragments and tags before slicing", async () => {
+  const { createAssetPage, buildProjectResultIndex } = await loadModule(catalogPath);
+  const index = buildProjectResultIndex({
+    projects: [{ id: "p", name: "饮品", graph: { nodes: [
+      { kind: "task", id: "t", prompt: "Ice Tea", aspectRatio: "3:4" },
+      { kind: "result", id: "r", title: "冬季 海报", taskId: "t", assetId: "a" }
+    ] } }],
+    batches: [{ projectId: "p", batchId: "A", taskIds: ["t", "t"] }],
+    tagsByProjectResultId: { [JSON.stringify(["p", "r"])]: ["精选", "批次:主图"] }
+  });
+  const page = createAssetPage({
+    projectId: "p", includeBatchTags: true, batchTag: "批次:A", aspectRatio: "3:4",
+    searchText: "ＴＥＡ   饮品   精选 海报", offset: 1, limit: 1
+  });
+  page.add({ projectId: "other", batchIds: ["unrelated"] });
+  page.add({ projectId: "p", batchIds: ["B"] });
+  for (let i = 0; i < 3; i++) page.add(index[0], i);
+  assert.deepEqual(page.finish(), {
+    items: [1], total: 3, offset: 1, limit: 1, nextOffset: 2, batchTags: ["批次:B", "批次:主图", "批次:A"]
+  });
+  assert.deepEqual(index[0].batchIds, ["A"]);
+});
+
+test("search includes secondary favorite prompts and filters dates inclusively without matching unknown dates", async () => {
+  const { filterAssetMetadata } = await loadModule(catalogPath);
+  const item = { assetId: "asset-77", name: "展台", sourceRefs: [{}, { parameters: { prompt: "蓝色 玻璃" } }] };
+  const rows = [undefined, 1, 2, 3, 4].map(date => ({ ...item, date }));
+  const filters = { searchText: "蓝色 asset-77 展台", dateFrom: 2, dateTo: 3 };
+  assert.deepEqual(filterAssetMetadata(rows, filters).map(row => row.date), [2, 3]);
+  assert.deepEqual(filterAssetMetadata(rows, { searchText: "玻璃 红色" }), []);
+  assert.throws(() => filterAssetMetadata([], { searchText: "a".repeat(201) }), /200/);
+  assert.throws(() => filterAssetMetadata([], { dateFrom: 3, dateTo: 1 }), /结束日期/);
+});
+
+test("search and selected export only rebuild the requested project's index", async () => {
+  const { createCollectionService } = await loadModule(servicePath);
+  const harness = createHarness({ projects: [project(), project({ id: "other" })] });
+  const service = createCollectionService(harness.serviceOptions);
+  const page = await service.listProjectResults({ projectId: "project-one", searchText: "生成图" });
+  assert.equal(page.total, 1);
+  const [entry] = await service.getProjectResultMetadataByIds([{ projectId: "project-one", resultId: "result-one" }]);
+  assert.equal(entry.title, "生成图.png");
+  assert.deepEqual(harness.calls.filter(([method]) => method === "queryProject"), [["queryProject", "project-one"]]);
+  assert.equal(harness.calls.some(([method]) => method === "loadAsset"), false);
+});

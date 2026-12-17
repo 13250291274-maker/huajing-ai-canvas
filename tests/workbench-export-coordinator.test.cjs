@@ -358,3 +358,20 @@ test("passes abort and progress through the job service and does not retry cance
   assert.ok(progress.some(({ phase }) => phase === "reading"));
   assert.equal(harness.bridgeCalls.some(([kind]) => kind === "finish"), false);
 });
+
+test("export page items carry the same selectable metadata as the coordinator lists", async () => {
+  const createExportCoordinator = await loadCoordinator();
+  const harness = makeHarness();
+  harness.collectionService.listProjectResults = async () => page([
+    harness.projectResult, { ...harness.projectResult, missing: true, assetId: "gone" },
+    { ...harness.projectResult, type: "text" }
+  ]);
+  const coordinator = createExportCoordinator({ ...harness, digest, uuid: () => "page" });
+  const listed = await coordinator.listSelectableAssets();
+  assert.deepEqual(listed.resultPage.items, listed.results);
+  assert.deepEqual(listed.favoritePage.items, listed.favorites);
+  assert.deepEqual(listed.resultPage.items.map(i => i.selectable), [true, false]);
+  assert.equal(listed.favoritePage.items[0].origin, "favorite");
+  assert.equal(listed.favoritePage.items[0].selectable, true);
+  assert.equal(listed.resultPage.total, 3, "page offsets still refer to the source index");
+});

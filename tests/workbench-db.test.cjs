@@ -183,6 +183,10 @@ function createFakeIndexCursorRequest(transaction, definition, indexKeyPath, ent
     const [primaryKey, value] = entries[position];
     request.result = {
       key: value[indexKeyPath],
+      delete() {
+        if (transaction.mode !== "readwrite") throw namedError("ReadOnlyError");
+        definition.records.delete(primaryKey);
+      },
       primaryKey,
       value: clone(value),
       continue() { position += 1; emit(); }
@@ -866,4 +870,29 @@ test("P01 workflow uses strict IndexedDB JSON and routes downstream completion b
   } finally {
     await db.close();
   }
+});
+
+test("pre-title indexes are rebuilt once and batch options include matches beyond the first page", async () => {
+  const { db, fake } = await createDb();
+  const summary = { id: "my-project", updatedAt: 42 };
+  const entries = [1, 2, 3].map(n => ({
+    ...projectResultEntry(summary.id, "item-" + n, n), title: "包装 " + n
+  }));
+  await db.replaceProjectResultIndex(summary, entries);
+  const records = fake.databases.get("huajing-workbench").stores.get("resultIndex").records;
+  const previous = [...records.values()].find(row => row.recordType === "project-summary");
+  delete previous.indexVersion;
+  assert.deepEqual(await db.findStaleProjectIndexes([summary]), [summary]);
+  await db.replaceProjectResultIndex(summary, entries);
+  assert.deepEqual(await db.findStaleProjectIndexes([summary]), []);
+  await db.setResultTags(summary.id, "item-3", ["批次:春装"]);
+  const filters = { limit: 1, includeBatchTags: true };
+  const first = await db.listProjectResultIndexPage(filters, [summary.id]);
+  assert.equal(first.total, 3);
+  assert.deepEqual(first.batchTags, ["批次:春装"]);
+  const matched = await db.listProjectResultIndexPage({ ...filters, searchText: "包装", batchTag: "批次:春装" }, [summary.id]);
+  assert.deepEqual(matched.items.map(row => row.resultId), ["item-3"]);
+  assert.equal(matched.total, 1);
+  assert.equal(matched.nextOffset, null);
+  await db.close();
 });

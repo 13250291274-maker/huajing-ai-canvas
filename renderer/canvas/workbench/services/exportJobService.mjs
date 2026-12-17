@@ -42,7 +42,10 @@ export function createExportJobService({ bridge = globalThis.jsbDesktop, readAss
     };
 
     if (typeof bridge.onWorkbenchExportProgress === "function") {
-      progressListenerId = bridge.onWorkbenchExportProgress(progress);
+      progressListenerId = bridge.onWorkbenchExportProgress(event => {
+        if (event?.exportId !== plan.exportId || (jobId && event.jobId !== jobId)) return;
+        progress(event);
+      });
     }
     signal?.addEventListener?.("abort", onAbort, { once: true });
     try {
@@ -76,6 +79,7 @@ export function createExportJobService({ bridge = globalThis.jsbDesktop, readAss
           if (!chunk.byteLength || chunk.byteLength > chunkSize || chunk.byteLength !== Math.min(chunkSize, item.size - offset)) {
             throw new Error("结果分块大小不正确。");
           }
+          ensureActive();
           const acknowledgement = await bridge.writeWorkbenchExportChunk(jobId, item.assetId, offset, chunk);
           if (acknowledgement?.status === "failed") throw new Error(acknowledgement.error || "结果写入失败。");
           if (acknowledgement?.accepted !== true || acknowledgement.nextOffset !== offset + chunk.byteLength) {
@@ -87,6 +91,7 @@ export function createExportJobService({ bridge = globalThis.jsbDesktop, readAss
         ensureActive();
         const finished = await bridge.finishWorkbenchExportAsset(jobId, item.assetId);
         if (finished?.accepted !== true) throw new Error(`结果“${item.assetId}”校验失败。`);
+        progress({ jobId, phase: "writing", completedItems: itemIndex + 1, completedBytes, totalBytes });
       }
       ensureActive();
       progress({ jobId, phase: "verifying", completedBytes, totalBytes });

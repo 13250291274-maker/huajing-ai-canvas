@@ -42,8 +42,12 @@ export function createStudioController({
     ? runExport
     : (plan, options) => exportCoordinator.run(plan, options);
   let lastViewContext = {};
+  let galleryContext = {};
+  let galleryRevision = 0;
   let activeExportController = null;
   let exportPlan = null;
+  let exportRevision = 0;
+  const issuedPlans = new WeakSet();
   let exportProgress = null;
 
   async function loadThumbnailMap(items) {
@@ -78,8 +82,9 @@ export function createStudioController({
   }
 
   async function refresh(viewContext = {}) {
-    lastViewContext = { ...viewContext };
     const view = viewContext.view || "workflows";
+    const revision = view === "gallery" ? ++galleryRevision : null;
+    if (view !== "gallery") lastViewContext = { ...viewContext };
     try {
       if (view === "workflows") {
         if (typeof templateStore?.listCurrentTemplates !== "function") throw new Error("当前模板目录暂不可用。");
@@ -104,6 +109,12 @@ export function createStudioController({
         const filters = typeof viewContext.currentProjectId === "string" && viewContext.currentProjectId
           ? { projectId: viewContext.currentProjectId }
           : {};
+        const query = {};
+        for (const key of ["searchText", "batchTag", "aspectRatio", "dateFrom", "dateTo"]) {
+          const value = viewContext.galleryQuery?.[key];
+          if (value !== undefined && value !== null && value !== "") query[key] = value;
+        }
+        Object.assign(filters, query, { includeBatchTags: true });
         const resultOffset = Number.isSafeInteger(viewContext.galleryResultOffset) ? viewContext.galleryResultOffset : 0;
         const favoriteOffset = Number.isSafeInteger(viewContext.galleryFavoriteOffset) ? viewContext.galleryFavoriteOffset : 0;
         const favoriteFilters = { ...filters };
@@ -112,15 +123,21 @@ export function createStudioController({
           collectionService.listProjectResults({ ...filters, offset: resultOffset, limit: ASSET_PAGE_SIZE }),
           collectionService.listFavorites({ ...favoriteFilters, offset: favoriteOffset, limit: ASSET_PAGE_SIZE })
         ]);
+        if (revision !== galleryRevision) return { status: "superseded" };
         const resultPage = normalizePage(resultPageValue, resultOffset, ASSET_PAGE_SIZE, "画廊项目结果");
         const favoritePage = normalizePage(favoritePageValue, favoriteOffset, ASSET_PAGE_SIZE, "画廊收藏");
         const data = {
+          galleryQuery: query,
+          galleryBatchTags: [...new Set([...(resultPageValue.batchTags || []), ...(favoritePageValue.batchTags || [])])],
+          galleryProjectId: viewContext.currentProjectId || null,
           galleryResults: resultPage.items,
           galleryResultPage: resultPage,
           galleryFavorites: favoritePage.items,
           galleryFavoritePage: favoritePage,
           thumbnailUrls: new Map()
         };
+        galleryContext = { ...viewContext, galleryQuery: query };
+        lastViewContext = galleryContext;
         setStudioData(data);
         return data;
       }
@@ -192,6 +209,7 @@ export function createStudioController({
       }
       return {};
     } catch (error) {
+      if (revision !== null && revision !== galleryRevision) return { status: "superseded" };
       report(error, "工作台数据读取失败：");
       return { status: "failed", error: errorMessage(error) };
     }
@@ -202,6 +220,12 @@ export function createStudioController({
   }
 
   async function handleAction(action, payload = {}) {
+    if (activeExportController && (action === "run-export" || action === "prepare-export")) {
+      return { status: "rejected", error: "已有导出任务正在进行。" };
+    }
+    if (action === "run-export" && issuedPlans.has(payload.plan) && payload.plan !== exportPlan) {
+      return { status: "rejected", error: "导出清单已变更，请重新预览。" };
+    }
     try {
       switch (action) {
         case "preview-template": {
@@ -227,12 +251,18 @@ export function createStudioController({
           }
           throw new TypeError("素材分页类型无效。");
         }
+        case "search-gallery": {
+          return refresh({
+            ...galleryContext, view: "gallery", galleryQuery: payload,
+            galleryResultOffset: 0, galleryFavoriteOffset: 0
+          });
+        }
         case "load-gallery-page": {
           if (payload.kind === "results") {
-            return refresh({ ...lastViewContext, view: "gallery", galleryResultOffset: payload.offset });
+            return refresh({ ...galleryContext, view: "gallery", galleryResultOffset: payload.offset });
           }
           if (payload.kind === "favorites") {
-            return refresh({ ...lastViewContext, view: "gallery", galleryFavoriteOffset: payload.offset });
+            return refresh({ ...galleryContext, view: "gallery", galleryFavoriteOffset: payload.offset });
           }
           throw new TypeError("画廊分页类型无效。");
         }
@@ -378,53 +408,77 @@ export function createStudioController({
           return prepared;
         }
         case "prepare-export": {
-          exportPlan = await exportCoordinator.createPlan({
+          const revision = ++exportRevision;
+          if (exportPlan) {
+            exportPlan = null;
+            setStudioData({ exportPlan: null });
+          }
+          const plan = await exportCoordinator.createPlan({
             outputName: payload.outputName,
             selection: {
-              scope: "selected",
+              scope: payload.fromGallery ? "gallery" : "selected",
               ids: payload.assetIds,
               ...(Array.isArray(payload.assets) ? { assets: payload.assets } : {})
             },
             mode: payload.mode,
+            ...(payload.serialStart !== undefined ? { serialStart: payload.serialStart } : {}),
             includePrompts: payload.includePrompts,
             missingPolicy: payload.missingPolicy
           });
+          if (revision !== exportRevision) return { status: "rejected", error: "导出选择已变更。" };
+          issuedPlans.add(plan);
+          exportPlan = plan;
           exportProgress = null;
           setStudioData({ exportPlan, exportProgress: null });
           return exportPlan;
         }
         case "invalidate-export-plan": {
-          exportPlan = null;
-          exportProgress = null;
-          setStudioData({ exportPlan: null, exportProgress: null });
+          exportRevision += 1;
+          // A checkbox toggle with no preview should not rebuild every thumbnail.
+          if (exportPlan || (exportProgress && !exportProgress.active)) {
+            exportPlan = null;
+            if (!exportProgress?.active) exportProgress = null;
+            setStudioData({ exportPlan, exportProgress });
+          }
           return { status: "cleared" };
         }
         case "run-export": {
           const plan = payload.plan || exportPlan;
           if (!plan) throw new Error("请先预览导出清单。");
+          const abortController = new AbortController();
+          activeExportController = abortController;
+          const totalItems = plan.itemCount ?? plan.items?.length ?? 0;
+          const totalBytes = plan.totalBytes ?? 0;
           let directory;
           if (typeof selectDirectory === "function") {
             directory = await selectDirectory(plan);
-            if (directory === null || directory === undefined || directory === "") return { status: "cancelled" };
+            if (!directory || abortController.signal.aborted || (issuedPlans.has(plan) && plan !== exportPlan)) {
+              return { status: "cancelled" };
+            }
           }
-          const abortController = new AbortController();
-          activeExportController = abortController;
-          exportProgress = { active: true, phase: "preparing", completedItems: 0, totalItems: plan.itemCount || plan.items?.length || 0 };
+          exportProgress = { active: true, phase: "preparing", completedItems: 0, totalItems, completedBytes: 0, totalBytes };
           setStudioData({ exportProgress });
           const result = await executeExport(plan, {
             directory,
             signal: abortController.signal,
             onProgress: (event = {}) => {
-              exportProgress = {
-                ...event,
-                active: true,
-                completedItems: event.completedItems ?? event.itemIndex ?? 0,
-                totalItems: event.totalItems ?? plan.itemCount ?? plan.items?.length ?? 0
-              };
+              if (activeExportController !== abortController || (event.exportId && event.exportId !== plan.exportId)) return;
+              // Main process and renderer report different fields at different times.
+              const completedItems = Math.max(exportProgress.completedItems, event.completedItems ?? event.itemIndex ?? 0);
+              const completedBytes = Math.max(exportProgress.completedBytes, event.completedBytes ?? 0);
+              const phase = event.phase === "completed" ? "verifying" : event.phase || exportProgress.phase;
+              if (completedItems === exportProgress.completedItems && completedBytes === exportProgress.completedBytes
+                && phase === exportProgress.phase) return;
+              exportProgress = { ...exportProgress, phase, completedItems, completedBytes };
               setStudioData({ exportProgress });
             }
           });
-          exportProgress = { ...(exportProgress || {}), active: false, phase: result?.status || "finished" };
+          const done = ["completed", "completed-partial"].includes(result?.status);
+          exportProgress = {
+            ...exportProgress, active: false, phase: result?.status || "finished",
+            ...(done ? { completedItems: totalItems, completedBytes: totalBytes } : {}),
+            ...(result?.error ? { error: result.error } : {})
+          };
           setStudioData({ exportProgress });
           if (result?.status === "failed" || result?.status === "rejected") report(result.error, "导出失败：");
           return result;
@@ -439,7 +493,7 @@ export function createStudioController({
       }
     } catch (error) {
       if (action === "run-export") {
-        exportProgress = { ...(exportProgress || {}), active: false, phase: "failed" };
+        exportProgress = { ...(exportProgress || {}), active: false, phase: "failed", error: errorMessage(error) };
         setStudioData({ exportProgress });
       }
       report(error, "操作失败：");

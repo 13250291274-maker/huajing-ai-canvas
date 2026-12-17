@@ -113,18 +113,26 @@ test('a periodic alarm keeps scheduling after its event callback throws', async 
   const onUncaught = (error) => uncaught.push(error);
   console.error = (...args) => logged.push(args);
   process.setUncaughtExceptionCaptureCallback(onUncaught);
+  // Resolve on the second tick. Polling a 6 ms timer can wake after a third tick under load.
+  let secondTick;
+  let timeout;
+  const resumed = new Promise((resolve, reject) => {
+    secondTick = resolve;
+    timeout = setTimeout(() => reject(new Error('Periodic alarm did not resume')), 2000);
+  });
   const alarms = new DesktopAlarms(file, () => {
     fired += 1;
     if (fired === 1) throw eventError;
+    secondTick();
   });
 
   try {
-    await alarms.call('create', 'periodic', { when: Date.now(), periodInMinutes: 0.0001 });
-    await waitFor(() => fired >= 2);
+    await Promise.all([alarms.call('create', 'periodic', { when: Date.now(), periodInMinutes: 0.0001 }), resumed]);
     assert.equal(fired, 2);
     assert.deepEqual(uncaught, []);
     assert.ok(logged.some(([message, error]) => message === 'JSB alarm event failed:' && error === eventError));
   } finally {
+    clearTimeout(timeout);
     console.error = originalError;
     process.setUncaughtExceptionCaptureCallback(null);
     await alarms.call('clear', 'periodic').catch(() => {});

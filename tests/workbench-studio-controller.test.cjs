@@ -176,7 +176,7 @@ test("gallery refresh reads stable result and favorite pages without eagerly dec
   assert.equal(data.galleryResultPage.nextOffset, 50);
   assert.equal(data.galleryFavoritePage.nextOffset, 50);
   assert.equal(thumbnailCalls.length, 0, "gallery thumbnails must load only when visible");
-  assert.deepEqual(setup.calls.find(([name]) => name === "listProjectResults")[1], { projectId: "project-1", offset: 0, limit: 50 });
+  assert.deepEqual(setup.calls.find(([name]) => name === "listProjectResults")[1], { projectId: "project-1", includeBatchTags: true, offset: 0, limit: 50 });
   assert.equal(Object.hasOwn(setup.calls.find(([name]) => name === "listFavorites")[1], "projectId"), false);
 });
 
@@ -383,4 +383,108 @@ test("failed export clears the active progress state and reports its error", asy
   assert.equal(result.status, "failed");
   assert.equal(setup.data.at(-1).exportProgress.active, false);
   assert.ok(setup.statuses.some((message) => message.includes("写入失败")));
+});
+
+test("invalidated or superseded export previews cannot overwrite the latest gallery selection", async () => {
+  const createStudioController = await loadController();
+  const setup = harness();
+  const pending = Promise.withResolvers();
+  setup.options.exportCoordinator.createPlan = ({ outputName }) =>
+    outputName === "new" ? { exportId: "new" } : pending.promise;
+  const controller = createStudioController(setup.options);
+  const first = controller.handleAction("prepare-export", { outputName: "old" });
+  await controller.handleAction("invalidate-export-plan");
+  assert.equal(setup.data.length, 0, "no thumbnail rebuild without an existing plan");
+  const second = controller.handleAction("prepare-export", { outputName: "slow" });
+  await controller.handleAction("prepare-export", { outputName: "new" });
+  pending.resolve({ exportId: "stale" });
+  for (const result of await Promise.all([first, second])) assert.equal(result.status, "rejected");
+  assert.deepEqual(setup.data.map(d => d.exportPlan.exportId), ["new"]);
+});
+
+test("progress is monotonic across sparse events and concurrent runs cannot steal cancellation", async () => {
+  const createStudioController = await loadController();
+  const pending = Promise.withResolvers();
+  let options;
+  const setup = harness({ runExport: async (plan, value) => { options = value; return pending.promise; } });
+  setup.options.exportCoordinator.createPlan = async () => ({ valid: true, exportId: "batch", itemCount: 3, totalBytes: 42 });
+  const controller = createStudioController(setup.options);
+  const plan = await controller.handleAction("prepare-export", { assetIds: ["a", "b", "c"] });
+  const run = controller.handleAction("run-export", { plan });
+  options.onProgress({ phase: "reading", completedItems: 2 });
+  options.onProgress({ phase: "writing", completedBytes: 30 });
+  options.onProgress({ phase: "writing", itemIndex: 0, completedBytes: 5 });
+  options.onProgress({ phase: "completed", exportId: "other", completedBytes: 42 });
+  assert.equal(setup.data.at(-1).exportProgress.completedItems, 2);
+  assert.equal(setup.data.at(-1).exportProgress.completedBytes, 30);
+  assert.equal((await controller.handleAction("run-export", { plan })).status, "rejected");
+  assert.equal((await controller.handleAction("prepare-export", {})).status, "rejected");
+  await controller.handleAction("invalidate-export-plan");
+  assert.equal(setup.data.at(-1).exportProgress.active, true);
+  await controller.handleAction("cancel-export");
+  assert.equal(options.signal.aborted, true);
+  pending.resolve({ status: "cancelled" });
+  assert.equal((await run).status, "cancelled");
+  assert.equal((await controller.handleAction("run-export", { plan })).status, "rejected");
+});
+
+test("partial completion shows exact totals and ignores progress after a run finishes", async () => {
+  const createStudioController = await loadController();
+  const setup = harness();
+  let notify;
+  setup.options.exportCoordinator.createPlan = async () => ({ valid: true, exportId: "test", itemCount: 2, totalBytes: 19 });
+  setup.options.runExport = async (plan, options) => {
+    notify = options.onProgress;
+    notify({ phase: "writing", completedBytes: 10, itemIndex: 1 });
+    notify({ phase: "verifying" });
+    return { status: "completed-partial" };
+  };
+  const controller = createStudioController(setup.options);
+  const plan = await controller.handleAction("prepare-export", { assetIds: ["a", "b", "c"] });
+  await controller.handleAction("run-export", { plan });
+  notify({ phase: "writing", completedBytes: 12 });
+  const result = setup.data.at(-1).exportProgress;
+  assert.equal(result.phase, "completed-partial");
+  assert.equal(result.completedItems, 2);
+  assert.equal(result.completedBytes, 19);
+  assert.equal(result.active, false);
+});
+
+test("gallery search resets offsets without changing scope or leaking project limits into favorites", async () => {
+  const createController = await loadController();
+  const setup = harness();
+  const controller = createController(setup.options);
+  await controller.refresh({ view: "gallery", currentProjectId: "p", galleryResultOffset: 50, galleryFavoriteOffset: 100 });
+  const query = { searchText: "海报", dateFrom: 0, dateTo: 86400000, batchTag: "批次:B" };
+  const data = await controller.handleAction("search-gallery", { ...query, projectId: "other", offset: 500, limit: 100 });
+  assert.deepEqual(data.galleryQuery, query);
+  const latest = name => setup.calls.filter(call => call[0] === name).at(-1)[1];
+  const expected = { ...query, includeBatchTags: true, offset: 0, limit: 50 };
+  assert.deepEqual(latest("listProjectResults"), { ...expected, projectId: "p" });
+  assert.deepEqual(latest("listFavorites"), expected);
+  await controller.handleAction("load-gallery-page", { kind: "results", offset: 50 });
+  assert.deepEqual(latest("listProjectResults"), { ...expected, projectId: "p", offset: 50 });
+  assert.deepEqual(latest("listFavorites"), expected);
+});
+
+test("late or failed gallery searches never replace the last successful page context", async () => {
+  const createController = await loadController();
+  const setup = harness();
+  let resolveOld;
+  const pending = new Promise(resolve => { resolveOld = resolve; });
+  setup.options.collectionService.listProjectResults = async filters => {
+    if (filters.searchText === "old") return pending;
+    if (filters.searchText === "broken") throw new Error("读取失败");
+    return [{ id: filters.searchText || "first" }];
+  };
+  const controller = createController(setup.options);
+  await controller.refresh({ view: "gallery", currentProjectId: "p" });
+  const old = controller.handleAction("search-gallery", { searchText: "old" });
+  await controller.handleAction("search-gallery", { searchText: "new" });
+  resolveOld([{ id: "old" }]);
+  assert.equal((await old).status, "superseded");
+  assert.equal((await controller.handleAction("search-gallery", { searchText: "broken" })).status, "failed");
+  assert.equal(setup.data.at(-1).galleryResults[0].id, "new");
+  const page = await controller.handleAction("load-gallery-page", { kind: "favorites", offset: 50 });
+  assert.deepEqual(page.galleryQuery, { searchText: "new" });
 });

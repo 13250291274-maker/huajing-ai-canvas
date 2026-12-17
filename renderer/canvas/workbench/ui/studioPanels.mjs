@@ -1,3 +1,5 @@
+import { newExportDraft, createExportControls, renderExportFiles, progressText } from "./exportControls.mjs";
+
 function createElement(document, tagName, className = "", text = undefined) {
   const element = document.createElement(tagName);
   if (className) element.className = className;
@@ -121,7 +123,9 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
   const workflowFavoriteEntries = new Map();
   let exportSelection = new Set();
   const exportAssetsById = new Map();
-  let exportDraft = { outputName: "画境成品", mode: "directory", includePrompts: false, missingPolicy: "block" };
+  const exportDraft = newExportDraft();
+  let exportProgressLabel = null;
+  let preparingExport = null;
   const thumbnailBlobUrls = new Map();
   const managedThumbnailUrls = new Set();
   let activeThumbnailUrls = new Set();
@@ -734,25 +738,24 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
     section.append(createElement(document, "h2", "wb-content__title", "成品导出"));
     section.append(createElement(document, "p", "wb-content__copy", "先选结果并生成冻结清单，再选择输出位置。导出完成前会校验文件大小和 SHA-256。"));
     const form = createElement(document, "section", "wb-studio-card");
-    const outputName = createInput(document, "text", exportDraft.outputName);
-    outputName.setAttribute("data-export-name", "");
-    const mode = createSelect(document, [["directory", "成品文件夹"], ["zip", "ZIP（超限时自动改为文件夹）"]], exportDraft.mode);
-    const includePrompts = createInput(document, "checkbox");
-    includePrompts.checked = exportDraft.includePrompts;
-    const missingPolicy = createSelect(document, [["block", "缺失时停止导出"], ["skip", "明确跳过缺失项并记入清单"]], exportDraft.missingPolicy);
-    form.append(
-      createField(document, "成品名称", outputName),
-      createField(document, "保存格式", mode),
-      createField(document, "在清单中包含提示词", includePrompts),
-      createField(document, "缺失结果处理", missingPolicy)
-    );
-    outputName.addEventListener("input", () => { exportDraft.outputName = outputName.value; });
-    mode.addEventListener("change", () => { exportDraft.mode = mode.value; });
-    includePrompts.addEventListener("change", () => { exportDraft.includePrompts = includePrompts.checked === true; });
-    missingPolicy.addEventListener("change", () => { exportDraft.missingPolicy = missingPolicy.value; });
+    let plan = data.exportPlan?.selection?.scope === "gallery" ? null : data.exportPlan;
+    const error = createElement(document, "p", "wb-export-warning");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    function invalidate() {
+      error.hidden = true;
+      if (plan || preparingExport) {
+        preparingExport = null;
+        plan = null;
+        prepare.disabled = !exportSelection.size || data.exportProgress?.active === true;
+        void send("invalidate-export-plan", {});
+      }
+    }
+    const controls = createExportControls(document, exportDraft, invalidate);
+    form.append(controls.fields);
     const assets = Array.isArray(data.exportAssets) ? data.exportAssets : [];
     for (const asset of assets) if (typeof asset?.assetId === "string") exportAssetsById.set(asset.assetId, asset);
-    const choices = createElement(document, "div", "wb-studio-choices");
+    const choices = createElement(document, "div", "wb-studio-choices wb-export-choices");
     for (const asset of assets) {
       if (typeof asset?.assetId !== "string") continue;
       const checkbox = createInput(document, "checkbox");
@@ -762,8 +765,10 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
       checkbox.addEventListener("change", () => {
         if (checkbox.checked) exportSelection.add(asset.assetId);
         else exportSelection.delete(asset.assetId);
+        prepare.disabled = !exportSelection.size || data.exportProgress?.active === true;
+        invalidate();
       });
-      choices.append(createField(document, `${asset.title || asset.assetId} · ${asset.type || "文件"}`, checkbox));
+      choices.append(createField(document, `${asset.title || asset.name || asset.assetId} · ${asset.origin === "favorite" ? "收藏" : "项目结果"}`, checkbox));
     }
     if (!assets.length) choices.append(createElement(document, "p", "wb-empty-view", "暂时没有可导出的项目结果或收藏。"));
     form.append(choices);
@@ -792,39 +797,59 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
     appendExportPageControls(data.exportResultPage, "results", "导出结果分页");
     appendExportPageControls(data.exportFavoritePage, "favorites", "导出收藏分页");
     const prepare = createButton(document, "prepare-export", "预览导出清单");
-    prepare.addEventListener("click", () => {
+    prepare.disabled = !exportSelection.size || data.exportProgress?.active === true;
+    prepare.addEventListener("click", async () => {
       const assetIds = [...exportSelection];
-      return send("prepare-export", {
-      assetIds,
-      assets: assetIds.map((assetId) => exportAssetsById.get(assetId)).filter(Boolean).map((asset) => ({ ...asset })),
-      outputName: outputName.value.trim(),
-      mode: mode.value,
-      includePrompts: includePrompts.checked === true,
-      missingPolicy: missingPolicy.value
-      });
+      if (!assetIds.length) return;
+      error.hidden = true;
+      prepare.disabled = true;
+      const request = {};
+      preparingExport = request;
+      try {
+        const options = controls.read();
+        const result = await send("prepare-export", {
+          assetIds,
+          assets: assetIds.map(id => exportAssetsById.get(id)).filter(Boolean).map(asset => ({ ...asset })),
+          ...options
+        });
+        if (result?.error) throw new Error(result.error);
+      } catch (reason) {
+        if (preparingExport !== request) return;
+        error.hidden = false;
+        error.textContent = reason.message;
+      } finally {
+        if (preparingExport === request) {
+          preparingExport = null;
+          prepare.disabled = !exportSelection.size || data.exportProgress?.active === true;
+        }
+      }
     });
-    form.append(prepare);
+    form.append(error, prepare);
     section.append(form);
 
-    const plan = data.exportPlan;
     if (plan) {
       const preview = createElement(document, "section", "wb-studio-card");
       preview.setAttribute("aria-label", "导出清单预览");
+      preview.setAttribute("data-studio-export-plan", "");
       preview.append(createElement(document, "h3", "wb-studio-card__title", "导出清单预览"));
-      preview.append(createElement(document, "p", "wb-content__copy", `${plan.itemCount || 0} 个文件 · ${plan.totalBytes || 0} 字节 · 缺失 ${plan.missingCount || 0} 项 · ${plan.mode === "zip" ? "ZIP" : "文件夹"}`));
-      for (const error of plan.errors || []) preview.append(createElement(document, "p", "wb-empty-view", error.message || String(error)));
-      if (plan.fallbackReason) preview.append(createElement(document, "p", "wb-content__copy", plan.fallbackReason));
-      if (plan.valid && !data.exportProgress) {
+      const titles = new Map([...exportSelection].map(id => {
+        const item = exportAssetsById.get(id);
+        return [id, item?.title || item?.name || id];
+      }));
+      renderExportFiles(document, preview, plan, titles);
+      if (plan.valid && plan.itemCount > 0 && !data.exportProgress?.active) {
         const start = createButton(document, "run-export", "选择位置并开始导出");
         start.addEventListener("click", () => send("run-export", { plan }));
         preview.append(start);
       }
       section.append(preview);
     }
+    exportProgressLabel = null;
     if (data.exportProgress) {
-      const progress = data.exportProgress;
-      section.append(createElement(document, "p", "wb-content__copy", `导出：${progress.phase || "处理中"} · ${progress.completedItems || 0}/${progress.totalItems || 0} 项`));
-      if (progress.active === true) {
+      exportProgressLabel = createElement(document, "p", "wb-content__copy", progressText(data.exportProgress));
+      exportProgressLabel.setAttribute("role", "status");
+      section.append(exportProgressLabel);
+      if (data.exportProgress.active === true) {
         const cancel = createButton(document, "cancel-export", "取消导出");
         cancel.addEventListener("click", () => send("cancel-export", {}));
         section.append(cancel);
@@ -966,5 +991,15 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
     releaseInactiveThumbnailUrls();
   }
 
-  return Object.freeze({ render });
+  function updateExportProgress(progress) {
+    if (exportProgressLabel) exportProgressLabel.textContent = progressText(progress);
+  }
+
+  function clearExportPreview() {
+    currentContainer?.querySelector?.("[data-studio-export-plan]")?.remove();
+    exportProgressLabel?.remove();
+    exportProgressLabel = null;
+  }
+
+  return Object.freeze({ render, updateExportProgress, clearExportPreview });
 }

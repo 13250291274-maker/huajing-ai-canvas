@@ -3,9 +3,8 @@ import {
   buildProjectResultIndex,
   bytesEqual,
   classifyMediaType,
-  filterAssetMetadata,
+  createAssetPage,
   normalizeTags,
-  paginateMetadata,
   readBlobFingerprint,
   thumbnailCacheKey
 } from "../domain/assetCatalog.mjs";
@@ -126,7 +125,7 @@ export function createCollectionService({ store, canvasReader, uuid = () => glob
   }
 
   async function listProjectResults(filters = {}) {
-    const summaries = await readProjectSummaries();
+    const summaries = (await readProjectSummaries()).filter(({ id }) => !filters.projectId || id === filters.projectId);
     if (hasProjectResultIndex() && canIndexProjectSummaries(summaries)) {
       await refreshProjectResultIndexes(summaries);
       return store.listProjectResultIndexPage(filters, summaries.map(({ id }) => id));
@@ -141,7 +140,9 @@ export function createCollectionService({ store, canvasReader, uuid = () => glob
       store.listResultTags()
     ]);
     const index = buildProjectResultIndex({ projects, batches, tagsByProjectResultId });
-    return paginateMetadata(filterAssetMetadata(index, filters), filters);
+    const page = createAssetPage(filters);
+    for (const item of index) page.add(item);
+    return page.finish();
   }
 
   async function listFavorites(filters = {}) {
@@ -153,7 +154,9 @@ export function createCollectionService({ store, canvasReader, uuid = () => glob
     const records = await store.listFavoriteMetadata();
     if (!Array.isArray(records)) throw new Error("收藏素材索引不可用。");
     const metadata = records.map(favoriteCatalogMetadata);
-    return paginateMetadata(filterAssetMetadata(metadata, filters), filters);
+    const page = createAssetPage(filters);
+    for (const item of metadata) page.add(item);
+    return page.finish();
   }
 
   async function getProjectResultMetadataByIds(references) {
@@ -171,7 +174,8 @@ export function createCollectionService({ store, canvasReader, uuid = () => glob
       };
     });
     if (!normalizedReferences.length) return [];
-    const summaries = await readProjectSummaries();
+    const requested = new Set(normalizedReferences.map(({ projectId }) => projectId));
+    const summaries = (await readProjectSummaries()).filter(({ id }) => requested.has(id));
     if (hasProjectResultIndex() && typeof store.getProjectResultMetadataByIds === "function"
       && canIndexProjectSummaries(summaries)) {
       await refreshProjectResultIndexes(summaries);

@@ -1,3 +1,7 @@
+import { itemBatchTags, filterAssetMetadata } from "../domain/assetCatalog.mjs";
+import { createGallerySearch, localDay } from "./gallerySearch.mjs";
+import { newExportDraft, createExportControls, renderExportFiles, progressText } from "./exportControls.mjs";
+import { installGalleryComparison } from "./galleryComparison.mjs";
 import { isTextCompositeItem } from "../domain/textLayer.mjs";
 import { parsePaletteFromItem } from "../domain/brandPalette.mjs";
 
@@ -30,7 +34,7 @@ function isSelectable(item) {
 }
 
 function isActionFailure(result) {
-  return ["failed", "disabled", "rejected"].includes(result?.status);
+  return ["failed", "disabled", "rejected", "unavailable", "shutting-down"].includes(result?.status);
 }
 
 function requireActionSuccess(result) {
@@ -65,22 +69,12 @@ function mediaBlob(value) {
   return null;
 }
 
-function itemBatchTags(item) {
-  const tags = Array.isArray(item?.tags) ? item.tags : [];
-  const batchIds = Array.isArray(item?.batchIds) ? item.batchIds : [];
-  const combined = [
-    ...tags.map((tag) => String(tag || "").trim()).filter((tag) => tag.startsWith("批次:")),
-    ...batchIds.map((id) => String(id || "").trim()).filter(Boolean).map((id) => (id.startsWith("批次:") ? id : `批次:${id}`))
-  ];
-  return [...new Set(combined)];
-}
-
 function availableBatchTags(data) {
   const fromItems = galleryItems(data).flatMap(itemBatchTags);
   const fromBatches = (Array.isArray(data?.recipeBatches) ? data.recipeBatches : [])
     .map((batch) => (typeof batch?.batchRunId === "string" && batch.batchRunId.trim() ? `批次:${batch.batchRunId.trim()}` : ""))
     .filter(Boolean);
-  return [...new Set([...fromItems, ...fromBatches])];
+  return [...new Set([...(data.galleryBatchTags || []), ...fromItems, ...fromBatches])];
 }
 
 function batchDisplayLabel(tag, data) {
@@ -138,7 +132,10 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   let root = null;
   let data = {};
   let filter = "all";
-  let batchFilter = "all";
+  let localQuery = {};
+  let reviewing = false;
+  let reviewOffset = 0;
+  const reviewSize = 24;
   let layout = "masonry";
   let thumbSize = "md";
   let viewerBackdrop = "dark";
@@ -149,6 +146,12 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   let renderVersion = 0;
   let viewerVersion = 0;
   let disposed = false;
+  let selectionControls = null;
+  let selectionRevision = 0;
+  let draft = newExportDraft();
+  let optionsOpen = false;
+  let preparing = false;
+  let exportUi = null;
   let localExportPlan = null;
   let localExportProgress = null;
   const selectedIds = new Set();
@@ -164,12 +167,11 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   }
 
   function visibleItems() {
-    let items = galleryItems(data);
+    if (reviewing) return selectedList().slice(reviewOffset, reviewOffset + reviewSize);
+    const itemsOnPage = galleryItems(data);
+    let items = data.galleryQuery ? itemsOnPage : filterAssetMetadata(itemsOnPage, localQuery);
     if (filter === "results") items = items.filter(({ origin }) => origin === "project-result");
     else if (filter === "favorites") items = items.filter(({ origin }) => origin === "favorite");
-    if (batchFilter !== "all") {
-      items = items.filter((item) => itemBatchTags(item).includes(batchFilter));
-    }
     return items;
   }
 
@@ -210,6 +212,8 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     thumbnailRequests.clear();
     root?.remove?.();
     root = null;
+    selectionControls = null;
+    exportUi = null;
   }
 
   function createObjectUrl(blob, scope = "thumbnail") {
@@ -221,10 +225,10 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   }
 
   function valueFromThumbnailMap(item) {
+    if (thumbnailValues.has(item.assetId)) return thumbnailValues.get(item.assetId);
     const map = data.thumbnailUrls;
     for (const key of [itemKey(item), item.assetId, item.resultId]) {
       if (typeof key !== "string" || !key) continue;
-      if (thumbnailValues.has(key)) return thumbnailValues.get(key);
       if (map instanceof Map && map.has(key)) return map.get(key);
       if (map && !(map instanceof Map) && map[key] !== undefined) return map[key];
     }
@@ -245,18 +249,22 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   }
 
   function updateSelectionControls() {
-    if (!root) return;
+    if (!selectionControls) return;
+    const { actions, selectedCount, compare, clear, exportButton, sendSelectedRef } = selectionControls;
     const selected = selectedList();
-    const actionsBar = root.querySelector(".hj-gallery__selection-actions");
-    if (actionsBar) actionsBar.setAttribute("data-has-selection", selected.length > 0 ? "true" : "false");
-    const count = root.querySelector("[data-gallery-selection-count]");
-    if (count) count.textContent = `已选 ${selected.length} 项`;
-    const compare = root.querySelector('[data-action="compare-gallery-selection"]');
-    if (compare) compare.disabled = selected.length !== 2;
-    const sendToCanvas = root.querySelector('[data-action="send-gallery-selection-to-canvas"]');
-    if (sendToCanvas) sendToCanvas.disabled = selected.length === 0;
-    const exportButton = root.querySelector('[data-action="prepare-export"]');
-    if (exportButton) exportButton.disabled = selected.length === 0;
+    const restricted = selected.some(isTextCompositeItem);
+    actions.setAttribute("data-has-selection", String(selected.length > 0));
+    selectedCount.textContent = `已选 ${selected.length} 项`;
+    compare.disabled = selected.length !== 2;
+    sendSelectedRef.disabled = !selected.length || restricted;
+    sendSelectedRef.title = restricted ? "文字合成成品仅用于交付" : "";
+    clear.disabled = !selected.length;
+    selectionControls.review.disabled = !selected.length;
+    exportButton.disabled = preparing || !selected.length || localExportProgress?.active === true;
+    exportButton.textContent = preparing ? "正在核对…" : "预览导出";
+    const hidden = selected.length - selectionControls.page.filter(item => selectedIds.has(itemKey(item))).length;
+    selectionControls.hiddenCount.textContent = hidden > 0 ? `页外 ${hidden} 项` : "";
+    selectionControls.hiddenCount.hidden = reviewing || !hidden;
   }
 
   function updateSelection(item, checkbox, card) {
@@ -273,11 +281,59 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       selectedIds.delete(id);
       selectedItems.delete(id);
     }
-    localExportPlan = null;
-    data = { ...data, exportPlan: null };
-    root?.querySelector?.("[data-gallery-export-plan]")?.remove?.();
-    void Promise.resolve(send("invalidate-export-plan", {})).catch(() => {});
     card.setAttribute("data-selected", checkbox.checked ? "true" : "false");
+    selectionChanged();
+  }
+
+  function replaceSelection(item) {
+    selectedItems.clear();
+    selectedIds.clear();
+    if (item) {
+      selectedItems.set(itemKey(item), item);
+      selectedIds.add(itemKey(item));
+    }
+    syncSelection();
+  }
+
+  function selectPage(invert) {
+    for (const item of selectionControls.page) {
+      const id = itemKey(item);
+      if (invert && selectedIds.has(id)) {
+        selectedIds.delete(id);
+        selectedItems.delete(id);
+      } else {
+        selectedIds.add(id);
+        selectedItems.set(id, item);
+      }
+    }
+    syncSelection();
+  }
+
+  function syncSelection() {
+    if (reviewing) {
+      selectionChanged();
+      renderCurrent();
+      return;
+    }
+    for (const card of root.querySelectorAll("[data-gallery-item]")) {
+      const checked = selectedIds.has(card.getAttribute("data-gallery-item"));
+      card.setAttribute("data-selected", String(checked));
+      card.querySelector("[data-gallery-select]").checked = checked;
+    }
+    selectionChanged();
+  }
+
+  function selectionChanged() {
+    selectionRevision += 1;
+    preparing = false;
+    localExportPlan = null;
+    if (!localExportProgress?.active) localExportProgress = null;
+    if (exportUi) {
+      exportUi.error.hidden = true;
+      appendExportPlan();
+      paintProgress();
+    }
+    void Promise.resolve(send("invalidate-export-plan", {})).catch(() => {});
     updateSelectionControls();
   }
 
@@ -289,7 +345,8 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     controls.setAttribute("aria-label", kind === "results" ? "项目结果分页" : "收藏分页");
     const start = page.total === 0 ? 0 : page.offset + 1;
     const end = Math.min(page.offset + page.limit, page.total);
-    controls.append(createElement(document, "span", "hj-gallery__page-count", `显示 ${start}-${end} 项，共 ${page.total} 项`));
+    const source = kind === "results" ? "项目结果" : "收藏";
+    controls.append(createElement(document, "span", "hj-gallery__page-count", `${source} ${start}–${end} / ${page.total} 项`));
     if (page.offset > 0) {
       const previous = createButton(document, "上一页", "hj-gallery__button hj-gallery__button--quiet", {
         "data-action": "load-gallery-page", "data-page-kind": kind, "data-page-offset": Math.max(0, page.offset - page.limit)
@@ -320,16 +377,67 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     return Promise.resolve(send("load-gallery-thumbnail", { item })).then((value) => {
       if (version !== renderVersion || !root?.contains?.(image)) return;
       if (!value) throw new Error("缩略图暂不可用。");
-      thumbnailValues.set(id, value);
-      if (typeof item.assetId === "string") thumbnailValues.set(item.assetId, value);
-      if (typeof item.resultId === "string") thumbnailValues.set(item.resultId, value);
+      if (item.assetId && (mediaBlob(value) || mediaUrl(value))) {
+        thumbnailValues.set(item.assetId, value);
+        if (thumbnailValues.size > 150) thumbnailValues.delete(thumbnailValues.keys().next().value);
+      }
       applyImageValue(image, value, "thumbnail");
     }).catch(() => {
       if (version === renderVersion && root?.contains?.(image)) image.setAttribute("data-state", "error");
     });
   }
 
-  function createCard(item, version) {
+  function reviewControls(item, index) {
+    const row = createElement(document, "div", "hj-gallery__order");
+    row.setAttribute("data-gallery-position", index + 1);
+    const open = createButton(document, "查看", "hj-gallery__button", { "data-gallery-open": itemKey(item) });
+    open.addEventListener("click", () => openItem(item, selectedList()));
+    row.append(createElement(document, "strong", "", "#" + (index + 1)), open);
+    for (const [action, text, target] of [
+      ["first", "置顶", 0], ["up", "前移", index - 1], ["down", "后移", index + 1], ["remove", "移除", null]
+    ]) {
+      const button = createButton(document, text, "hj-gallery__button", { "data-gallery-order": action });
+      button.setAttribute("aria-label", `${text}第 ${index + 1} 项`);
+      button.disabled = target !== null && (index === target || target < 0 || target >= selectedIds.size);
+      button.addEventListener("click", () => {
+        const ids = [...selectedIds];
+        if (ids[index] !== itemKey(item)) return;
+        const [id] = ids.splice(index, 1);
+        if (target === null) selectedItems.delete(id);
+        else ids.splice(target, 0, id);
+        selectedIds.clear();
+        for (const key of ids) selectedIds.add(key);
+        const next = Math.min(target ?? index, ids.length - 1);
+        reviewOffset = Math.max(0, Math.floor(next / reviewSize) * reviewSize);
+        syncSelection();
+        const moved = root.querySelector(`[data-gallery-position="${next + 1}"]`);
+        const control = moved?.querySelector(`[data-gallery-order="${action}"]`);
+        (control && !control.disabled ? control : moved?.querySelector("[data-gallery-open]"))?.focus?.();
+      });
+      row.append(button);
+    }
+    return row;
+  }
+
+  function reviewPages() {
+    const pages = createElement(document, "nav", "hj-gallery__pagination");
+    pages.setAttribute("aria-label", "已选清单分页");
+    const end = Math.min(reviewOffset + reviewSize, selectedIds.size);
+    pages.append(createElement(document, "span", "", `已选 ${reviewOffset + 1}–${end} / ${selectedIds.size} 项`));
+    for (const [label, offset] of [["上一页", reviewOffset - reviewSize], ["下一页", end]]) {
+      if (offset < 0 || offset >= selectedIds.size) continue;
+      const button = createButton(document, label, "hj-gallery__button", { "data-review-offset": offset });
+      button.addEventListener("click", () => {
+        reviewOffset = offset;
+        renderCurrent();
+        root.querySelector("[data-gallery-position]")?.scrollIntoView?.({ block: "center" });
+      });
+      pages.append(button);
+    }
+    return pages;
+  }
+
+  function createCard(item, version, index) {
     const id = itemKey(item);
     const card = createElement(document, "article", "hj-gallery__card");
     card.setAttribute("data-gallery-item", id);
@@ -351,7 +459,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       frame.title = "点击查看大图";
       frame.addEventListener("click", (event) => {
         if (event?.target?.closest?.("button, input, label")) return;
-        openItem(item, visibleItems());
+        openItem(item, reviewing ? selectedList() : visibleItems());
       });
       frame.append(image);
       observer?.observe?.(image);
@@ -365,8 +473,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     title.title = itemTitle(item);
     card.append(title);
     const favoriteSource = Array.isArray(item.sourceRefs) ? item.sourceRefs[0] : null;
-    const rawDate = String(item.date || favoriteSource?.savedAt || "");
-    const shortDate = rawDate ? rawDate.slice(0, 10) : "";
+    const shortDate = localDay(item.date ?? favoriteSource?.savedAt);
     const originTag = item.origin === "favorite" ? "已收藏" : "项目成果";
     const batchTags = itemBatchTags(item).map((tag) => batchDisplayLabel(tag, data));
     const meta = [originTag, ...batchTags, shortDate].filter(Boolean).join(" · ");
@@ -384,6 +491,10 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       card.append(size);
     }
 
+    if (reviewing) {
+      card.append(reviewControls(item, reviewOffset + index));
+      return card;
+    }
     const controls = createElement(document, "div", "hj-gallery__card-actions");
     const selectLabel = createElement(document, "label", "hj-gallery__select-label", "选择");
     const checkbox = createElement(document, "input", "hj-gallery__select");
@@ -501,6 +612,9 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     }
     const viewer = viewerHost?.querySelector?.("[data-gallery-viewer]");
     viewer?.setAttribute?.("data-scale", scale);
+    viewer?.querySelector?.("[data-gallery-fit]")?.setAttribute("aria-pressed", String(scale === "fit"));
+    viewer?.querySelector?.("[data-gallery-actual]")?.setAttribute("aria-pressed", String(scale === "actual"));
+    activeViewer.comparison?.refresh();
   }
 
   function appendPrompt(details, item) {
@@ -514,14 +628,15 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   function installPan(scroll) {
     let pan = null;
     const finishPan = (event) => {
-      if (!pan) return;
+      if (!pan || event.pointerId !== pan.pointerId) return;
       scroll.setAttribute("data-panning", "false");
-      if (pan.pointerId !== undefined) scroll.releasePointerCapture?.(pan.pointerId);
+      if (scroll.hasPointerCapture?.(pan.pointerId)) scroll.releasePointerCapture(pan.pointerId);
       pan = null;
     };
     scroll.setAttribute("data-gallery-viewer-scroll", "");
     scroll.addEventListener("pointerdown", (event) => {
-      if (activeViewer?.scale !== "actual" || (event.button !== undefined && event.button !== 0)) return;
+      if (event.target?.closest?.("button")) return;
+      if (pan || activeViewer?.scale !== "actual" || (event.button !== undefined && event.button !== 0)) return;
       pan = {
         x: Number(event.clientX) || 0,
         y: Number(event.clientY) || 0,
@@ -534,7 +649,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       event.preventDefault?.();
     });
     scroll.addEventListener("pointermove", (event) => {
-      if (!pan) return;
+      if (!pan || event.pointerId !== pan.pointerId) return;
       scroll.scrollLeft = pan.scrollLeft - ((Number(event.clientX) || 0) - pan.x);
       scroll.scrollTop = pan.scrollTop - ((Number(event.clientY) || 0) - pan.y);
       event.preventDefault?.();
@@ -554,36 +669,52 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     slot.sizeLabel.textContent = label;
   }
 
-  function updateViewerSlot(slot, item, token) {
-    const id = itemKey(item);
-    if (item.type !== "image" || item.missing === true) {
-      slot.image.setAttribute("data-state", item.missing ? "missing" : "not-image");
-      slot.image.removeAttribute("src");
-      slot.frame.append(createElement(document, "span", "hj-gallery__placeholder", item.missing ? "原图缺失" : "此结果没有图片预览"));
-      return Promise.resolve();
-    }
-    slot.image.setAttribute("data-state", "loading");
-    return Promise.resolve(send("load-gallery-original", { item })).then((value) => {
-      if (token !== viewerVersion || !activeViewer) return;
-      if (!value) throw new Error("原图暂不可用。");
-      if (!applyImageValue(slot.image, value, "viewer")) throw new Error("原图暂不可用。");
-      slot.image.setAttribute("data-gallery-original", id);
-      slot.image.setAttribute("data-scale", activeViewer.scale);
-      slot.image.className = activeViewer.scale === "actual"
-        ? "hj-gallery__original hj-gallery__original--actual"
-        : "hj-gallery__original hj-gallery__original--fit";
-    }).catch(() => {
-      if (token === viewerVersion && activeViewer) slot.image.setAttribute("data-state", "error");
-    });
+  function failOriginal(slot, token) {
+    if (token !== viewerVersion || slot.failed) return;
+    slot.failed = true;
+    slot.loaded = false;
+    const src = slot.image.getAttribute("src");
+    if (viewerObjectUrls.has(src)) revokeUrls(new Set([src]));
+    slot.image.removeAttribute("src");
+    slot.image.setAttribute("data-state", "error");
+    slot.retry.hidden = false;
+    slot.sizeLabel.textContent = "原图读取失败，请检查素材后重试。";
+    activeViewer.comparison?.refresh();
   }
 
-  function renderViewer() {
+  async function updateViewerSlot(slot, token) {
+    if (token !== viewerVersion) return;
+    const { item, image } = slot;
+    if (item.type !== "image" || item.missing === true) {
+      image.setAttribute("data-state", item.missing ? "missing" : "not-image");
+      slot.sizeLabel.textContent = item.missing ? "原图缺失" : "此结果没有图片预览";
+      return;
+    }
+    slot.retry.hidden = true;
+    slot.failed = false;
+    image.setAttribute("data-state", "loading");
+    slot.sizeLabel.textContent = itemDimensions(item) || "正在读取原图像素尺寸";
+    activeViewer.comparison?.refresh();
+    try {
+      const value = await send("load-gallery-original", { item });
+      if (token !== viewerVersion) return;
+      if (!applyImageValue(image, value, "viewer")) throw new Error("原图暂不可用。");
+      image.setAttribute("data-gallery-original", itemKey(item));
+      image.setAttribute("data-scale", activeViewer.scale);
+      image.className = "hj-gallery__original hj-gallery__original--" + activeViewer.scale;
+    } catch {
+      failOriginal(slot, token);
+    }
+  }
+
+  function renderViewer(token) {
     if (!root || !activeViewer) return [];
     const host = createElement(document, "div", "hj-gallery__viewer-host");
     const viewer = createElement(document, "section", "hj-gallery__viewer");
     viewer.setAttribute("data-gallery-viewer", "");
     viewer.setAttribute("data-backdrop", viewerBackdrop);
     viewer.setAttribute("role", "dialog");
+    viewer.setAttribute("aria-label", activeViewer.compare ? "对比所选图片" : "查看原图");
     viewer.setAttribute("aria-modal", "true");
     viewer.setAttribute("tabindex", "0");
     viewer.tabIndex = 0;
@@ -617,22 +748,32 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     viewerSendRef.addEventListener("click", async () => {
       viewerSendRef.disabled = true;
       try {
-        requireActionSuccess(await send("send-gallery-to-canvas", { items: activeViewer.items }));
-        closeViewer();
+        const items = activeViewer.comparison?.items() || activeViewer.items;
+        requireActionSuccess(await send("send-gallery-to-canvas", { items }));
+        if (token === viewerVersion) closeViewer();
       } catch {
         viewerSendRef.disabled = false;
       }
     });
     const close = createButton(document, "关闭", "hj-gallery__button hj-gallery__button--quiet", { "data-gallery-close": "" });
     close.addEventListener("click", closeViewer);
-    toolbar.append(previous, next, fit, actual, backdropGroup, title, viewerSendRef, close);
+    const modes = createElement(document, "div", "hj-gallery__backdrop-controls");
+    if (activeViewer.compare) toolbar.append(modes);
+    else toolbar.append(previous, next);
+    const zoom = createElement(document, "div", "hj-gallery__backdrop-controls");
+    zoom.append(fit, actual);
+    toolbar.append(zoom, backdropGroup);
+    if (!activeViewer.compare) toolbar.append(title);
+    if (activeViewer.items.every(item => isSelectable(item) && !isTextCompositeItem(item))) toolbar.append(viewerSendRef);
+    toolbar.append(close);
     viewer.append(toolbar);
 
     const content = createElement(document, "div", activeViewer.compare ? "hj-gallery__comparison" : "hj-gallery__viewer-content");
     const slots = [];
     for (const item of activeViewer.items) {
       const entry = createElement(document, activeViewer.compare ? "article" : "div", "hj-gallery__viewer-entry");
-      if (activeViewer.compare) entry.append(createElement(document, "h3", "hj-gallery__viewer-entry-title", itemTitle(item)));
+      const heading = createElement(document, "h3", "hj-gallery__viewer-entry-title");
+      if (activeViewer.compare) entry.append(heading);
       const scroll = createElement(document, "div", "hj-gallery__viewer-scroll");
       const frame = createElement(document, "div", "hj-gallery__viewer-frame");
       frame.setAttribute("data-aspect-ratio", "4:3");
@@ -647,12 +788,27 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       installPan(scroll);
       const sizeLabel = createElement(document, "p", "hj-gallery__natural-size", itemDimensions(item) || "正在读取原图像素尺寸");
       sizeLabel.setAttribute("data-gallery-natural-size", "");
-      const slot = { item, image, frame, sizeLabel };
-      image.addEventListener("load", () => updateNaturalSize(slot));
+      const retry = createButton(document, "重新读取原图", "hj-gallery__button", { "data-gallery-retry": "" });
+      retry.hidden = true;
+      frame.append(retry);
+      const slot = { item, image, frame, sizeLabel, scroll, entry, heading, retry };
+      retry.addEventListener("click", () => {
+        if (!slot.failed) return;
+        viewer.focus?.();
+        return updateViewerSlot(slot, token);
+      });
+      image.addEventListener("error", () => failOriginal(slot, token));
+      image.addEventListener("load", () => {
+        if (token !== viewerVersion || slot.failed) return;
+        slot.loaded = true;
+        updateNaturalSize(slot);
+        activeViewer.comparison?.refresh();
+      });
       const knownSize = pixelSize(item.width, item.height);
       if (knownSize) updateNaturalSize(slot);
-      entry.append(scroll, sizeLabel);
-      const meta = [item.type, item.projectId, item.date].filter(Boolean).join(" · ");
+      if (!activeViewer.compare) entry.append(scroll);
+      entry.append(sizeLabel);
+      const meta = [item.projectId, item.date].filter(Boolean).join(" · ");
       if (meta) entry.append(createElement(document, "p", "hj-gallery__meta", meta));
       const details = createElement(document, "details", "hj-gallery__prompt-details");
       appendPrompt(details, item);
@@ -691,10 +847,23 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       content.append(entry);
       slots.push(slot);
     }
+    if (activeViewer.compare) {
+      activeViewer.comparison = installGalleryComparison({
+        document, content, slots, toolbar: modes,
+        button: (label, action) => createButton(document, label, "hj-gallery__button hj-gallery__button--compact", { "data-gallery-compare": action }),
+        onPick(item) {
+          if (token !== viewerVersion) return;
+          closeViewer();
+          replaceSelection(item);
+          selectionControls?.exportButton.focus?.({ preventScroll: true });
+        }
+      });
+    }
     viewer.append(content);
     host.append(viewer);
     root.append(host);
     viewerHost = host;
+    setViewerScale("fit");
     viewer.focus?.();
     return slots;
   }
@@ -703,9 +872,19 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     viewerKeyHandler = (event) => {
       const activeElement = document.activeElement;
       if (!activeViewer || (activeElement !== viewer && !viewer.contains?.(activeElement))) return;
-      if (event.key === "Escape") {
+      if (event.key === "Tab") {
+        const controls = [...viewer.querySelectorAll('button:enabled, summary, [role="slider"]')]
+          .filter(el => !el.hidden && el.getClientRects().length);
+        const edge = event.shiftKey ? controls[0] : controls.at(-1);
+        if (controls.length && (activeElement === edge || (activeElement === viewer && event.shiftKey))) {
+          event.preventDefault();
+          (event.shiftKey ? controls.at(-1) : controls[0]).focus();
+        }
+      } else if (event.key === "Escape") {
         event.preventDefault?.();
         closeViewer();
+      } else if (activeViewer.compare) {
+        activeViewer.comparison.handleKey(event);
       } else if (event.key === "ArrowLeft") {
         event.preventDefault?.();
         navigateViewer(-1);
@@ -719,13 +898,14 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
 
   async function openViewer(items, sourceItems = visibleItems(), sourceIndex = 0, compare = false) {
     if (!root || !Array.isArray(items) || !items.length) return;
+    const returnFocus = activeViewer?.returnFocus || document.activeElement;
     clearViewer();
-    activeViewer = { items, sourceItems, sourceIndex, compare, scale: "fit" };
+    activeViewer = { items, sourceItems, sourceIndex, compare, scale: "fit", returnFocus };
     const token = ++viewerVersion;
-    const slots = renderViewer();
+    const slots = renderViewer(token);
     const viewer = viewerHost?.querySelector?.("[data-gallery-viewer]");
     if (viewer) installViewerKeys(viewer);
-    await Promise.all(slots.map(({ item, image, frame }) => updateViewerSlot({ item, image, frame }, item, token)));
+    await Promise.all(slots.map(slot => updateViewerSlot(slot, token)));
   }
 
   async function openItem(item, sourceItems = visibleItems()) {
@@ -740,96 +920,165 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   }
 
   function closeViewer() {
+    const target = activeViewer?.returnFocus;
     clearViewer();
+    target?.focus?.({ preventScroll: true });
   }
 
   function navigateViewer(direction) {
-    if (!activeViewer || activeViewer.sourceItems.length < 2) return;
+    if (!activeViewer || activeViewer.compare || activeViewer.sourceItems.length < 2) return;
     const items = activeViewer.sourceItems;
     const index = (activeViewer.sourceIndex + direction + items.length) % items.length;
     openViewer([items[index]], items, index, false);
   }
 
+  function paintProgress() {
+    if (!exportUi) return;
+    const { progress, status, bar, cancel, preview } = exportUi;
+    const state = localExportProgress;
+    progress.hidden = !state;
+    const active = state?.active === true;
+    const run = preview.querySelector?.('[data-action="run-export"]');
+    if (run) run.disabled = active;
+    cancel.hidden = !active;
+    if (!state) return;
+    status.textContent = progressText(state);
+    bar.max = state.totalBytes || state.totalItems || 1;
+    bar.value = state.totalBytes ? state.completedBytes || 0 : state.completedItems || 0;
+  }
+
+  function showExportError(message) {
+    exportUi.error.textContent = message || "导出未完成，请检查选项后重试。";
+    exportUi.error.hidden = false;
+  }
+
   function appendExportPlan() {
-    if (!root) return;
-    const plan = localExportPlan || data.exportPlan;
-    const progress = localExportProgress || data.exportProgress;
-    if (!plan && !progress) return;
+    const plan = localExportPlan;
+    const { preview } = exportUi;
+    preview.replaceChildren();
+    preview.hidden = !plan;
+    if (!plan) return;
     const section = createElement(document, "section", "hj-gallery__export-summary");
-    if (plan) {
-      section.setAttribute("data-gallery-export-plan", "");
-      section.setAttribute("aria-label", "导出清单预览");
-      section.append(createElement(document, "h3", "hj-gallery__section-title", "导出清单预览"));
-      section.append(createElement(document, "p", "hj-gallery__meta",
-        `${plan.itemCount || plan.items?.length || 0} 个文件 · ${plan.totalBytes || 0} 字节 · 缺失 ${plan.missingCount || 0} 项 · ${plan.mode === "zip" ? "ZIP" : "文件夹"}`));
-      for (const error of plan.errors || []) section.append(createElement(document, "p", "hj-gallery__error", error.message || String(error)));
-      if (plan.fallbackReason) section.append(createElement(document, "p", "hj-gallery__meta", plan.fallbackReason));
-      if (plan.valid === true && progress?.active !== true) {
-        const run = createButton(document, "选择位置并开始导出", "hj-gallery__button", { "data-action": "run-export" });
-        run.addEventListener("click", async () => {
-          run.disabled = true;
-          run.setAttribute("data-state", "loading");
-          try {
-            const result = requireActionSuccess(await send("run-export", { plan }));
-            if (result?.status === "cancelled") {
-              run.disabled = false;
-              run.setAttribute("data-state", "cancelled");
-              return;
-            }
-            localExportProgress = result?.status ? { phase: result.status, active: false } : localExportProgress;
-            run.setAttribute("data-state", "complete");
-          } catch {
-            run.disabled = false;
-            run.setAttribute("data-state", "error");
-          }
-        });
-        section.append(run);
-      }
+    section.setAttribute("data-gallery-export-plan", "");
+    section.setAttribute("aria-label", "导出清单预览");
+    section.append(createElement(document, "h3", "hj-gallery__section-title", "导出清单预览"));
+    const chosen = selectedList();
+    const titles = new Map();
+    for (const item of chosen) if (!titles.has(item.assetId)) titles.set(item.assetId, itemTitle(item));
+    if (titles.size < chosen.length) section.append(createElement(document, "p", "wb-export-warning",
+      `合并了 ${chosen.length - titles.size} 个相同素材编号，采用首次勾选的来源。`));
+    renderExportFiles(document, section, plan, titles);
+    if (plan.valid === true && (plan.itemCount ?? plan.items?.length) > 0) {
+      const run = createButton(document, "选择位置并开始导出", "hj-gallery__button hj-gallery__button--primary", { "data-action": "run-export" });
+      run.disabled = localExportProgress?.active === true;
+      run.addEventListener("click", async () => {
+        if (localExportPlan !== plan || run.disabled) return;
+        run.disabled = true;
+        exportUi.error.hidden = true;
+        run.setAttribute("data-state", "loading");
+        try {
+          const result = requireActionSuccess(await send("run-export", { plan }));
+          if (localExportPlan !== plan) return;
+          run.setAttribute("data-state", result?.status === "cancelled" ? "cancelled" : "complete");
+        } catch (error) {
+          if (localExportPlan !== plan) return;
+          run.setAttribute("data-state", "error");
+          if (!localExportProgress?.error) showExportError(error.message);
+        } finally {
+          run.disabled = localExportProgress?.active === true;
+        }
+      });
+      section.append(run);
     }
-    if (progress) {
-      section.append(createElement(document, "p", "hj-gallery__meta", `导出：${progress.phase || "处理中"} · ${progress.completedItems || 0}/${progress.totalItems || 0} 项`));
-      if (progress.active === true) {
-        const cancel = createButton(document, "取消导出", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "cancel-export" });
-        cancel.addEventListener("click", () => send("cancel-export", {}));
-        section.append(cancel);
-      }
-    }
-    root.append(section);
+    preview.append(section);
+  }
+
+  function mountExport() {
+    const settings = createElement(document, "details", "hj-gallery__export-settings");
+    settings.open = optionsOpen;
+    settings.addEventListener("toggle", () => { if (exportUi?.settings === settings) optionsOpen = settings.open; });
+    const controls = createExportControls(document, draft, () => {
+      if (localExportPlan || preparing) selectionChanged();
+      else exportUi.error.hidden = true;
+    });
+    settings.append(createElement(document, "summary", "hj-gallery__prompt-title", "导出设置"), controls.fields);
+    const preview = createElement(document, "div", "hj-gallery__export-preview");
+    const error = createElement(document, "p", "wb-export-warning");
+    error.hidden = true;
+    error.setAttribute("role", "alert");
+    const progress = createElement(document, "div", "hj-gallery__progress");
+    const status = createElement(document, "span", "hj-gallery__meta");
+    status.setAttribute("role", "status");
+    const bar = createElement(document, "progress", "hj-gallery__progress-bar");
+    bar.setAttribute("aria-label", "导出进度");
+    const cancel = createButton(document, "取消导出", "hj-gallery__button", { "data-action": "cancel-export" });
+    cancel.addEventListener("click", () => send("cancel-export", {}));
+    progress.append(status, bar, cancel);
+    exportUi = { controls, settings, preview, error, progress, status, bar, cancel };
+    root.append(settings, error, progress, preview);
   }
 
   async function prepareExport(button) {
-    const assets = selectedList().filter((item) => typeof item.assetId === "string" && item.assetId).map((item) => ({ ...item }));
-    const payload = {
-      assetIds: assets.map(({ assetId }) => assetId),
-      assets,
-      outputName: "画境成品",
-      mode: "directory",
-      includePrompts: false,
-      missingPolicy: "block"
-    };
-    button.disabled = true;
+    if (preparing || localExportProgress?.active) return;
+    const revision = ++selectionRevision;
+    const unique = new Map();
+    for (const item of selectedList()) if (!unique.has(item.assetId)) unique.set(item.assetId, { ...item });
+    if (!unique.size) return;
+    preparing = true;
     button.setAttribute("data-state", "loading");
+    exportUi.error.hidden = true;
     localExportPlan = null;
-    data = { ...data, exportPlan: null };
-    root.querySelector("[data-gallery-export-plan]")?.remove?.();
+    localExportProgress = null;
+    updateSelectionControls();
+    appendExportPlan();
+    paintProgress();
     try {
-      localExportPlan = requireActionSuccess(await send("prepare-export", payload));
-      localExportProgress = null;
-      button.disabled = selectedIds.size === 0;
+      const payload = { assetIds: [...unique.keys()], assets: [...unique.values()], ...exportUi.controls.read() };
+      const plan = requireActionSuccess(await send("prepare-export", payload));
+      if (revision !== selectionRevision) return;
+      if (!plan || typeof plan.valid !== "boolean") throw new Error("无法生成导出清单。");
+      localExportPlan = plan;
       button.setAttribute("data-state", "complete");
       appendExportPlan();
-    } catch {
-      button.disabled = selectedIds.size === 0;
+      exportUi.preview.scrollIntoView?.({ block: "nearest" });
+    } catch (error) {
+      if (revision !== selectionRevision) return;
       button.setAttribute("data-state", "error");
+      showExportError(error.message);
+    } finally {
+      if (revision === selectionRevision) {
+        preparing = false;
+        updateSelectionControls();
+      }
     }
   }
 
   function renderCurrent() {
     destroyRenderedView();
     const version = renderVersion;
+    const sources = galleryItems(data);
+    let selectionStale = false;
+    itemsById.clear();
+    for (const item of sources) {
+      const id = itemKey(item);
+      itemsById.set(id, item);
+      if (!selectedIds.has(id)) continue;
+      const previous = selectedItems.get(id);
+      if (!isSelectable(item) || previous?.assetId !== item.assetId) {
+        selectionStale = true;
+        selectedIds.delete(id);
+        selectedItems.delete(id);
+      } else selectedItems.set(id, item);
+    }
+    if (!selectedIds.size) reviewing = false;
+    if (reviewing) {
+      reviewOffset = Math.min(reviewOffset, Math.floor((selectedIds.size - 1) / reviewSize) * reviewSize);
+      for (const item of selectedItems.values()) itemsById.set(itemKey(item), item);
+    }
     root = createElement(document, "section", "hj-gallery");
     root.setAttribute("data-hj-gallery", "");
-    root.setAttribute("data-layout", layout);
+    root.setAttribute("data-layout", reviewing ? "grid" : layout);
+    root.setAttribute("data-reviewing", String(reviewing));
     root.setAttribute("data-filter", filter);
     root.setAttribute("data-thumb-size", thumbSize);
 
@@ -847,8 +1096,10 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     const batchSelect = createElement(document, "select", "wb-input hj-gallery__batch-filter");
     batchSelect.setAttribute("data-gallery-batch-filter", "");
     batchSelect.setAttribute("aria-label", "按批次筛选");
+    const query = data.galleryQuery || localQuery;
+    const batchFilter = query.batchTag || "all";
     const batchTags = availableBatchTags(data);
-    if (batchFilter !== "all" && !batchTags.includes(batchFilter)) batchFilter = "all";
+    if (batchFilter !== "all" && !batchTags.includes(batchFilter)) batchTags.push(batchFilter);
     const allBatchOption = createElement(document, "option", "", "全部批次");
     allBatchOption.value = "all";
     batchSelect.append(allBatchOption);
@@ -858,12 +1109,10 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       batchSelect.append(opt);
     }
     batchSelect.value = batchFilter;
-    batchSelect.addEventListener("change", () => {
-      batchFilter = batchSelect.value || "all";
-      renderCurrent();
-    });
-    filters.append(batchSelect);
-    header.append(filters);
+    if (reviewing) {
+      header.append(createElement(document, "strong", "", "已选清单"),
+        createElement(document, "span", "hj-gallery__meta", "按清单顺序导出，同一素材只取首次出现的记录。移除不会删除原图。"));
+    } else header.append(filters);
 
     const layoutControls = createElement(document, "div", "hj-gallery__layout-controls");
     for (const [value, label] of [["masonry", "瀑布流"], ["grid", "网格"], ["list", "列表"]]) {
@@ -886,8 +1135,25 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       sizeControls.append(button);
     }
     layoutControls.append(sizeControls);
-    header.append(layoutControls);
+    if (!reviewing) header.append(layoutControls);
     root.append(header);
+    if (!reviewing) {
+      const matches = data.galleryQuery ? sources : filterAssetMetadata(sources, query);
+      const count = (page, origin) => data.galleryQuery && Number.isSafeInteger(page?.total)
+        ? page.total : matches.filter(item => item.origin === origin).length;
+      root.append(createGallerySearch({
+        document, query, batchSelect, filter,
+        resultCount: count(data.galleryResultPage, "project-result"),
+        favoriteCount: count(data.galleryFavoritePage, "favorite"),
+        async onSearch(next) {
+          if (data.galleryQuery) requireActionSuccess(await send("search-gallery", next));
+          else {
+            localQuery = next;
+            renderCurrent();
+          }
+        }
+      }));
+    }
 
     const unresolvedCount = Number(data.legacyGalleryUnresolvedCount);
     if (Number.isFinite(unresolvedCount) && unresolvedCount > 0) {
@@ -898,15 +1164,26 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     }
 
     const actions = createElement(document, "div", "hj-gallery__selection-actions");
-    actions.setAttribute("data-has-selection", selectedList().length > 0 ? "true" : "false");
-    const selectedCount = createElement(document, "span", "hj-gallery__selection-count", `已选 ${selectedList().length} 项`);
+    const selectedCount = createElement(document, "span", "hj-gallery__selection-count");
+    selectedCount.setAttribute("aria-live", "polite");
     selectedCount.setAttribute("data-gallery-selection-count", "");
-    actions.append(selectedCount);
+    const hiddenCount = createElement(document, "span", "hj-gallery__meta");
+    const all = createButton(document, "全选本页", "hj-gallery__button", { "data-action": "select-gallery-page" });
+    const invert = createButton(document, "反选本页", "hj-gallery__button", { "data-action": "invert-gallery-page" });
+    all.addEventListener("click", () => selectPage(false));
+    invert.addEventListener("click", () => selectPage(true));
+    const review = createButton(document, reviewing ? "返回画廊" : "查看已选", "hj-gallery__button", { "data-action": "review-gallery-selection" });
+    review.setAttribute("aria-pressed", String(reviewing));
+    review.addEventListener("click", () => {
+      reviewing = !reviewing;
+      reviewOffset = 0;
+      renderCurrent();
+    });
+    if (!reviewing) actions.append(all, invert);
+    actions.append(review, selectedCount, hiddenCount);
     const compare = createButton(document, "对比所选", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "compare-gallery-selection" });
-    compare.disabled = selectedList().length !== 2;
     compare.addEventListener("click", openComparison);
     const sendSelectedRef = createButton(document, "作为参考图发画布", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "send-gallery-selection-to-canvas" });
-    sendSelectedRef.disabled = selectedList().length === 0;
     sendSelectedRef.addEventListener("click", async () => {
       const chosen = selectedList();
       if (!chosen.length) return;
@@ -916,35 +1193,29 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       } catch {
         // status handled by host
       } finally {
-        sendSelectedRef.disabled = selectedList().length === 0;
+        updateSelectionControls();
       }
     });
-    const exportButton = createButton(document, "导出所选", "hj-gallery__button hj-gallery__button--primary", { "data-action": "prepare-export" });
-    exportButton.disabled = selectedList().length === 0;
+    const exportButton = createButton(document, "预览导出", "hj-gallery__button hj-gallery__button--primary", { "data-action": "prepare-export" });
     exportButton.addEventListener("click", () => prepareExport(exportButton));
-    actions.append(compare, sendSelectedRef, exportButton);
+    const clear = createButton(document, "清空选择", "hj-gallery__button hj-gallery__button--quiet", { "data-action": "clear-gallery-selection" });
+    clear.addEventListener("click", () => replaceSelection(null));
+    const list = visibleItems();
+    const page = list.filter(isSelectable);
+    all.disabled = invert.disabled = page.length === 0;
+    selectionControls = { actions, review, selectedCount, hiddenCount, page, compare, clear, exportButton, sendSelectedRef };
+    actions.append(compare, sendSelectedRef, exportButton, clear);
     root.append(actions);
 
-    const sources = galleryItems(data);
-    itemsById.clear();
-    for (const item of sources) {
-      const id = itemKey(item);
-      itemsById.set(id, item);
-      if (selectedIds.has(id) && isSelectable(item)) selectedItems.set(id, item);
-      else if (selectedIds.has(id)) {
-        selectedIds.delete(id);
-        selectedItems.delete(id);
-      }
-    }
-
-    const list = visibleItems();
+    if (selectionStale) selectionChanged();
+    mountExport();
     const section = createElement(document, "section", "hj-gallery__collection");
-    section.setAttribute("aria-label", filter === "favorites" ? "已收藏图片" : filter === "results" ? "项目结果" : "项目结果与收藏");
+    section.setAttribute("aria-label", reviewing ? "已选清单" : filter === "favorites" ? "已收藏图片" : filter === "results" ? "项目结果" : "项目结果与收藏");
     const grid = createElement(document, "div", "hj-gallery__items");
-    grid.setAttribute("data-layout", layout);
-    grid.setAttribute("data-thumb-size", thumbSize);
+    grid.setAttribute("data-layout", reviewing ? "grid" : layout);
+    grid.setAttribute("data-thumb-size", reviewing ? "md" : thumbSize);
     if (!list.length) {
-      const message = filter === "favorites" ? "还没有收藏图片。" : "当前没有可显示的结果。";
+      const message = Object.keys(query).length ? "没有符合条件的结果，请调整关键词或重置筛选。" : filter === "favorites" ? "还没有收藏图片。" : "当前没有可显示的结果。";
       grid.append(createElement(document, "p", "hj-gallery__empty", message));
     }
     observer = typeof globalThis.IntersectionObserver === "function"
@@ -956,39 +1227,64 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
           return item ? updateThumbnail(entry.target, item, version) : undefined;
         })))
       : null;
-    for (const item of list) grid.append(createCard(item, version));
+    list.forEach((item, index) => grid.append(createCard(item, version, index)));
     section.append(grid);
 
-    if (filter !== "favorites") {
+    if (reviewing) section.append(reviewPages());
+    else if (filter !== "favorites") {
       const controls = pageControls("results", data.galleryResultPage);
       if (controls) section.append(controls);
     }
-    if (filter !== "results") {
+    if (!reviewing && filter !== "results") {
       const controls = pageControls("favorites", data.galleryFavoritePage);
       if (controls) section.append(controls);
     }
     root.append(section);
     container.append(root);
+    updateSelectionControls();
     appendExportPlan();
+    paintProgress();
   }
 
   return Object.freeze({
+    updateExportProgress(progress) {
+      const activeChanged = localExportProgress?.active !== progress?.active;
+      localExportProgress = progress;
+      paintProgress();
+      if (activeChanged) updateSelectionControls();
+    },
     render(nextContainer, nextData = {}) {
       if (!nextContainer?.append) throw new TypeError("画廊容器无效。");
       disposed = false;
       container = nextContainer;
+      const scopeChanged = data.currentProjectId !== nextData?.currentProjectId
+        || data.galleryProjectId !== nextData?.galleryProjectId;
+      if (scopeChanged) {
+        thumbnailValues.clear();
+        localQuery = {};
+      }
+      if (scopeChanged && selectedIds.size) {
+        selectedIds.clear();
+        selectedItems.clear();
+        selectionChanged();
+      }
       data = nextData || {};
-      localExportPlan = data.exportPlan || null;
+      // The gallery only owns plans returned to its own preview request.
+      if (localExportPlan && data.exportPlan !== localExportPlan) localExportPlan = null;
       localExportProgress = data.exportProgress || null;
-      const map = data.thumbnailUrls;
-      if (map instanceof Map) for (const [key, value] of map) thumbnailValues.set(key, value);
-      else if (map && typeof map === "object") for (const [key, value] of Object.entries(map)) thumbnailValues.set(key, value);
       renderCurrent();
       return root;
     },
     dispose() {
       if (disposed) return;
       disposed = true;
+      selectionRevision += 1;
+      preparing = false;
+      localQuery = {};
+      reviewing = false;
+      reviewOffset = 0;
+      draft = newExportDraft();
+      optionsOpen = false;
       destroyRenderedView();
       thumbnailValues.clear();
       thumbnailRequests.clear();

@@ -235,7 +235,10 @@ export function createWorkbenchShell({
   const creativeStudioPanel = createCreativeStudioPanel({ document, onAction: onStudioAction });
   const creativeFlowPanel = createCreativeFlowPanel({ document, onAction: onStudioAction });
   const refinementPanel = createRefinementPanel({ document, onAction: onStudioAction, onStatus: setStatus });
-  const galleryPanel = createGalleryPanel({ document, onAction: onStudioAction });
+  const galleryPanel = createGalleryPanel({
+    document,
+    onAction: (action, payload) => onStudioAction(action, action === "prepare-export" ? { ...payload, fromGallery: true } : payload)
+  });
   const assistantPanel = createAssistantPanel({document,onAction:onStudioAction});
   const recipePanel = createRecipePanel({ document, onAction: onStudioAction });
   const textLayerPanel = createTextLayerPanel({ document, onAction: onStudioAction });
@@ -1193,7 +1196,26 @@ export function createWorkbenchShell({
   }
 
   function setStudioData(data = {}) {
+    const wasExporting = studioData.exportProgress?.active;
     studioData = { ...studioData, ...data };
+    // Chunk acknowledgements must not unmount the viewer or re-decode the page.
+    if (Object.keys(data).every(key => key === "exportProgress" || key === "exportPlan")) {
+      const view = router.getState().view;
+      if (view === "gallery" && currentUiPreferences.newGalleryEnabled) {
+        if ("exportProgress" in data) galleryPanel.updateExportProgress(data.exportProgress);
+        return;
+      }
+      if (view !== "exports") return;
+      if (data.exportPlan === null && !wasExporting && !data.exportProgress) {
+        // Keep keyboard focus and the caret in the settings field being edited.
+        studioPanels.clearExportPreview();
+        return;
+      }
+      if (wasExporting && data.exportProgress?.active && !("exportPlan" in data)) {
+        studioPanels.updateExportProgress(data.exportProgress);
+        return;
+      }
+    }
     render();
   }
 

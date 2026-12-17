@@ -25,6 +25,20 @@ export function normalizeTags(tags = []) {
   return [...new Set(tags.map((tag) => typeof tag === "string" ? tag.trim() : "").filter(Boolean))];
 }
 
+// One task may occur in several batches. Keep first occurrence order for the gallery.
+export function indexTaskBatches(batches) {
+  const byTask = new Map();
+  for (const batch of batches) {
+    if (typeof batch?.batchId !== "string" || !Array.isArray(batch.taskIds)) continue;
+    for (const taskId of batch.taskIds) {
+      if (typeof taskId !== "string") continue;
+      if (!byTask.has(taskId)) byTask.set(taskId, new Set());
+      byTask.get(taskId).add(batch.batchId);
+    }
+  }
+  return byTask;
+}
+
 export function buildProjectResultIndex({ projects = [], batches = [], tagsByProjectResultId = {} } = {}) {
   const batchList = Array.isArray(batches) ? batches : [];
   const tagMap = tagsByProjectResultId && typeof tagsByProjectResultId === "object" && !Array.isArray(tagsByProjectResultId)
@@ -33,21 +47,20 @@ export function buildProjectResultIndex({ projects = [], batches = [], tagsByPro
   const entries = [];
   for (const project of Array.isArray(projects) ? projects : []) {
     if (typeof project?.id !== "string" || !project.id) continue;
+    const byTask = indexTaskBatches(batchList.filter(batch => batch?.projectId === project.id));
     const nodes = Array.isArray(project.graph?.nodes) ? project.graph.nodes : [];
     const tasks = new Map(nodes.filter((node) => node?.kind === "task" && typeof node.id === "string").map((node) => [node.id, node]));
     for (const node of nodes) {
       if (!node || !["result", "text_result"].includes(node.kind) || typeof node.id !== "string" || !node.id) continue;
       const task = typeof node.taskId === "string" ? tasks.get(node.taskId) : undefined;
-      const batchIds = batchList
-        .filter((batch) => batch?.projectId === project.id && Array.isArray(batch.taskIds) && batch.taskIds.includes(node.taskId))
-        .map(({ batchId }) => batchId)
-        .filter((batchId, index, values) => typeof batchId === "string" && values.indexOf(batchId) === index);
+      const batchIds = [...(byTask.get(node.taskId) || [])];
       entries.push({
         id: JSON.stringify([project.id, node.id]),
         origin: "project-result",
         type: node.kind === "text_result" ? "text" : "image",
         projectId: project.id,
         projectName: String(project.name || "未命名画布"),
+        ...(typeof node.title === "string" && node.title.trim() ? { title: node.title.trim() } : {}),
         resultId: node.id,
         nodeId: node.id,
         taskId: typeof node.taskId === "string" ? node.taskId : null,
@@ -71,22 +84,87 @@ export function buildProjectResultIndex({ projects = [], batches = [], tagsByPro
   return entries;
 }
 
-export function filterAssetMetadata(entries, filters = {}) {
+export function itemBatchTags(item) {
+  const tags = Array.isArray(item?.tags) ? item.tags : [];
+  const ids = Array.isArray(item?.batchIds) ? item.batchIds : [];
+  return [...new Set([
+    ...normalizeTags(tags).filter(tag => tag.startsWith("批次:")),
+    ...normalizeTags(ids).map(id => id.startsWith("批次:") ? id : `批次:${id}`)
+  ])];
+}
+
+function foldText(value) {
+  return value.normalize("NFKC").toLowerCase();
+}
+
+function searchFields(entry) {
+  const fields = [
+    entry.title, entry.name, entry.projectName, entry.projectId, entry.resultId, entry.assetId,
+    entry.taskId, entry.parameters?.prompt, entry.prompt, ...(entry.tags || []), ...(entry.batchIds || [])
+  ];
+  if (Array.isArray(entry.sourceRefs)) {
+    for (const ref of entry.sourceRefs) fields.push(ref?.parameters?.prompt, ref?.projectId, ref?.nodeId, ref?.taskId);
+  }
+  return foldText(fields.filter(field => typeof field === "string").join("\n"));
+}
+
+// Build the predicate once per cursor, without reading image bytes or retaining prompt text.
+function assetMatcher(filters, batches) {
   const selectedTags = normalizeTags(filters.tags || []);
   const dateFrom = filters.dateFrom == null ? null : timestamp(filters.dateFrom);
   const dateTo = filters.dateTo == null ? null : timestamp(filters.dateTo);
   if (filters.dateFrom != null && dateFrom === null) throw new TypeError("起始日期无效。");
   if (filters.dateTo != null && dateTo === null) throw new TypeError("结束日期无效。");
-  return (Array.isArray(entries) ? entries : []).filter((entry) => {
+  if (dateFrom !== null && dateTo !== null && dateFrom > dateTo) throw new RangeError("结束日期不能早于起始日期。");
+  const query = filters.searchText ?? "";
+  if (typeof query !== "string" || query.length > 200) throw new TypeError("搜索内容最多 200 个字符。");
+  const terms = [...new Set(foldText(query).split(/\s+/u).filter(Boolean))];
+  return entry => {
     if (filters.projectId && entry.projectId !== filters.projectId && !(entry.projectIds || []).includes(filters.projectId)) return false;
+    if (batches || filters.batchTag) {
+      const tags = itemBatchTags(entry);
+      if (batches) for (const tag of tags) batches.add(tag);
+      if (filters.batchTag && !tags.includes(filters.batchTag)) return false;
+    }
     if (filters.batchId && !(entry.batchIds || []).includes(filters.batchId)) return false;
     if (filters.type && entry.type !== filters.type) return false;
     if (filters.aspectRatio && entry.aspectRatio !== filters.aspectRatio && !(entry.aspectRatios || []).includes(filters.aspectRatio)) return false;
-    if (dateFrom !== null && (entry.date === null || entry.date < dateFrom)) return false;
-    if (dateTo !== null && (entry.date === null || entry.date > dateTo)) return false;
-    const tags = new Set(Array.isArray(entry.tags) ? entry.tags : []);
-    return selectedTags.every((tag) => tags.has(tag));
-  });
+    if (dateFrom !== null || dateTo !== null) {
+      const date = timestamp(entry.date);
+      if (date === null || (dateFrom !== null && date < dateFrom) || (dateTo !== null && date > dateTo)) return false;
+    }
+    if (selectedTags.length && (!Array.isArray(entry.tags) || !selectedTags.every(tag => entry.tags.includes(tag)))) return false;
+    if (!terms.length) return true;
+    const text = searchFields(entry);
+    return terms.every(term => text.includes(term));
+  };
+}
+
+export function filterAssetMetadata(entries, filters = {}) {
+  return (Array.isArray(entries) ? entries : []).filter(assetMatcher(filters));
+}
+
+// Count all matches but keep only one page. Collect batch options before applying the search.
+export function createAssetPage(filters = {}) {
+  const { offset, limit } = paginateMetadata([], filters);
+  const batches = filters.includeBatchTags === true ? new Set() : null;
+  const matches = assetMatcher(filters, batches);
+  const items = [];
+  let total = 0;
+  return {
+    add(metadata, value = metadata) {
+      if (!matches(metadata)) return;
+      if (total >= offset && items.length < limit) items.push(value);
+      total += 1;
+    },
+    finish() {
+      return {
+        items, total, offset, limit,
+        nextOffset: offset + items.length < total ? offset + items.length : null,
+        ...(batches ? { batchTags: [...batches] } : {})
+      };
+    }
+  };
 }
 
 export function paginateMetadata(entries, { offset = 0, limit = 50 } = {}) {

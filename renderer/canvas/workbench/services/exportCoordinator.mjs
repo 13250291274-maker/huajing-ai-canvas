@@ -112,15 +112,15 @@ export function createExportCoordinator({
     if (!Array.isArray(collections)) throw new Error("素材集合索引不可用。");
     const results = pageItems(projectResultPage, "项目结果")
       .filter((entry) => entry?.type === "image")
-      .map((entry) => ({ ...entry, selectable: typeof entry.assetId === "string" && entry.assetId.length > 0 }));
+      .map((entry) => ({ ...entry, origin: "project-result", selectable: Boolean(entry.assetId?.trim?.()) && !entry.missing }));
     const favorites = pageItems(favoritePage, "收藏素材")
       .filter((entry) => entry?.type === "image" || String(entry?.mimeType || "").toLowerCase().startsWith("image/"))
-      .map((entry) => ({ ...entry, selectable: typeof entry.assetId === "string" && entry.assetId.length > 0 }));
+      .map((entry) => ({ ...entry, origin: "favorite", selectable: Boolean(entry.assetId?.trim?.()) && !entry.missing }));
     return {
       results,
-      resultPage: projectResultPage,
+      resultPage: { ...projectResultPage, items: results },
       favorites,
-      favoritePage,
+      favoritePage: { ...favoritePage, items: favorites },
       collections: collections.map((entry) => ({ ...entry }))
     };
   }
@@ -268,6 +268,7 @@ export function createExportCoordinator({
     outputName,
     selection,
     mode = "directory",
+    serialStart,
     includePrompts = false,
     missingPolicy = "block"
   } = {}) {
@@ -315,7 +316,7 @@ export function createExportCoordinator({
         assets.push({ assetId, available: false, missingReason: error instanceof Error ? error.message : "结果原图不可读取。" });
       }
     }
-    const plan = createExportPlan({ exportId: id, outputName, selection, assets, mode, includePrompts, missingPolicy });
+    const plan = createExportPlan({ exportId: id, outputName, selection, assets, mode, serialStart, includePrompts, missingPolicy });
     bindingsByPlan.set(plan, bindings);
     return plan;
   }

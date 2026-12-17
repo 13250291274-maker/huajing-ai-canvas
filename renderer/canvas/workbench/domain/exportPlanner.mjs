@@ -117,6 +117,7 @@ export function createExportPlan({
   assets,
   mode = "directory",
   grouping = "flat",
+  serialStart = null,
   includePrompts = false,
   missingPolicy = "block",
   maxVolumeBytes = MAX_ZIP_VOLUME_BYTES,
@@ -135,6 +136,11 @@ export function createExportPlan({
   }
 
   const frozenSelection = normalizedSelection(selection);
+  const folder = safeOutputName(outputName, exportId.trim());
+  if (serialStart !== null && (!Number.isSafeInteger(serialStart) || serialStart < 1 || serialStart > 999999)) {
+    throw new RangeError("起始编号必须是 1 至 999999 的整数。");
+  }
+  const digits = Math.max(3, String(serialStart + frozenSelection.ids.length - 1).length);
   const selectedAssetIds = new Set(frozenSelection.ids);
   const assetById = new Map();
   const errors = [];
@@ -163,6 +169,14 @@ export function createExportPlan({
       errors.push({ code: "INVALID_ASSET_METADATA", message: "结果文件大小或校验信息无效。", assetId });
       continue;
     }
+    // Rename before collision handling and ZIP sizing, without modifying source metadata.
+    let file = asset;
+    if (serialStart !== null) {
+      const number = String(serialStart + items.length).padStart(digits, "0");
+      const mime = String(asset.mimeType || "").split(";")[0].trim().toLowerCase();
+      const extension = MIME_EXTENSIONS[mime] || splitExtension(String(asset.fileName || "")).extension.slice(1) || "bin";
+      file = { ...asset, fileName: folder + "-" + number + "." + extension };
+    }
     let relativePath;
     let fileName;
     if (grouping === "by-product") {
@@ -173,10 +187,10 @@ export function createExportPlan({
         groupUsed = new Set();
         usedNamesByGroup.set(productDir.toLocaleLowerCase("en-US"), groupUsed);
       }
-      fileName = filenameFor(asset, groupUsed, prefix);
+      fileName = filenameFor(file, groupUsed, prefix);
       relativePath = `${prefix}${fileName}`;
     } else {
-      fileName = filenameFor(asset, usedNames, "images/");
+      fileName = filenameFor(file, usedNames, "images/");
       relativePath = `images/${fileName}`;
     }
     const item = {
@@ -219,7 +233,8 @@ export function createExportPlan({
   const plan = {
     schemaVersion: 1,
     exportId: exportId.trim(),
-    outputName: safeOutputName(outputName, exportId.trim()),
+    outputName: folder,
+    ...(serialStart !== null ? { serialStart } : {}),
     selection: frozenSelection,
     mode: finalMode,
     requestedMode: mode,

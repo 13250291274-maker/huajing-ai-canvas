@@ -9,13 +9,16 @@ const source = fs.readFileSync(sourcePath, "utf8");
 
 function loadLazyLoader() {
   const scripts = [];
+  const styles = [];
   const listeners = new Map();
   const document = {
     documentElement: { dataset: {} },
     readyState: "loading",
     head: {
+      querySelectorAll() { return [...styles]; },
       appendChild(node) {
         if (node.tagName === "SCRIPT") scripts.push(node);
+        if (node.tagName === "LINK") styles.push(node);
       }
     },
     createElement(tagName) {
@@ -41,7 +44,7 @@ function loadLazyLoader() {
     clearTimeout
   };
   vm.runInNewContext(source, context, { filename: "lazyLoader.js" });
-  return { loader: loaderModule.exports, scripts, listeners };
+  return { loader: loaderModule.exports, scripts, listeners, styles };
 }
 
 test("concurrent loadGroup calls stay pending until the shared script finishes", async () => {
@@ -113,4 +116,19 @@ test("concurrent ensureAll calls wait for the same preload operation", async () 
 
   assert.equal(await first, true);
   assert.equal(await second, true);
+});
+
+test("first toolbar press does not reinsert the loaded theme during a click", async () => {
+  const { loader, scripts, listeners, styles } = loadLazyLoader();
+  const ready = loader.ensureAll();
+  for (let i = 0; i < scripts.length; i++) {
+    scripts[i].onload();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(await ready, true);
+  const count = styles.length;
+  assert.ok(count > 0);
+  listeners.get("pointerdown")();
+  listeners.get("keydown")();
+  assert.equal(styles.length, count);
 });

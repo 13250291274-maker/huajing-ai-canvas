@@ -145,3 +145,37 @@ test("by-product grouping creates safe 3-segment relative paths per product fold
     "images/水杯_款/01.png"
   ]);
 });
+
+test("serial export uses selection order, real MIME extensions and gapless names before ZIP sizing", async () => {
+  const createExportPlan = await loadPlanner();
+  const originals = [
+    asset("a", "old.jpg", Buffer.from("png")),
+    asset("b", "old.png", Buffer.from("jpg"), { mimeType: "image/jpeg" })
+  ];
+  const plan = createExportPlan({
+    exportId: "serial", outputName: "夏季:主图", serialStart: 8,
+    selection: { scope: "gallery", ids: ["b", "missing", "a"] },
+    assets: originals, mode: "zip", maxVolumeFiles: 1, missingPolicy: "skip"
+  });
+  assert.equal(plan.valid, true);
+  assert.equal(plan.status, "partial");
+  assert.deepEqual(plan.items.map(i => i.relativePath), ["images/夏季_主图-008.jpg", "images/夏季_主图-009.png"]);
+  assert.deepEqual(plan.volumes.map(v => v.assetIds), [["b"], ["a"]]);
+  for (const item of plan.items) {
+    const expected = 22 + 92 + item.size + 2 * Buffer.byteLength(item.relativePath);
+    assert.equal(plan.volumes[item.volumeIndex].byteLength, expected);
+    assert.equal("prompt" in item, false);
+  }
+  assert.deepEqual(originals.map(i => i.fileName), ["old.jpg", "old.png"]);
+});
+
+test("invalid serial starts fail early, numbering stays sortable across 999 and 1000", async () => {
+  const createExportPlan = await loadPlanner();
+  const input = { exportId: "ordered", outputName: "NUL", selection: { scope: "selected", ids: ["a", "b"] },
+    assets: [asset("a", "a.png", Buffer.from("a")), asset("b", "b.png", Buffer.from("b"))] };
+  for (const serialStart of [0, 0.2, -7, 1000000, "9", NaN]) {
+    assert.throws(() => createExportPlan({ ...input, serialStart }), /起始编号/);
+  }
+  const plan = createExportPlan({ ...input, serialStart: 999 });
+  assert.deepEqual(plan.items.map(i => i.fileName), ["_NUL-0999.png", "_NUL-1000.png"]);
+});

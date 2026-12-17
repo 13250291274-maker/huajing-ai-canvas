@@ -1,8 +1,9 @@
 import { createWorkflowTemplate } from "../domain/workflowTemplate.mjs";
-import { assertThumbnailSize, classifyMediaType, filterAssetMetadata, MAX_THUMBNAIL_CACHE_BYTES, normalizeTags, readBlobFingerprint, thumbnailCacheKey } from "../domain/assetCatalog.mjs";
+import { assertThumbnailSize, classifyMediaType, createAssetPage, filterAssetMetadata, indexTaskBatches, MAX_THUMBNAIL_CACHE_BYTES, normalizeTags, readBlobFingerprint, thumbnailCacheKey } from "../domain/assetCatalog.mjs";
 
 const DATABASE_NAME = "huajing-workbench";
 const DATABASE_VERSION = 8;
+const RESULT_INDEX_VERSION = 2; // Include result titles when rebuilding derived metadata.
 const PORTABLE_DATA_STORES = Object.freeze([
   "batches", "batchItems", "commandJournal", "workflowTemplates", "workflowTemplateRevisions", "workflowRuns",
   "savedFavorites", "savedFavoriteBlobs", "collections", "collectionFavorites", "resultTags", "favoriteUses",
@@ -342,13 +343,14 @@ function assertProjectIndexSummaries(summaries) {
 function assertProjectResultIndexEntries(projectId, entries) {
   const fields = new Set([
     "id", "origin", "type", "projectId", "projectName", "resultId", "nodeId", "taskId", "runId", "deliveryId",
-    "assetId", "missing", "date", "aspectRatio", "parameters", "batchIds", "tags", "ordinal"
+    "assetId", "missing", "date", "aspectRatio", "parameters", "batchIds", "tags", "ordinal", "title"
   ]);
   if (!Array.isArray(entries) || entries.length > 100000) throw new TypeError("画布结果索引条目无效。");
   const seen = new Set();
   return entries.map((entry, ordinal) => {
     assertPlainRecord(entry, "画布结果索引条目");
     if (Object.keys(entry).some((key) => !fields.has(key)) || entry.projectId !== projectId
+      || (entry.title !== undefined && typeof entry.title !== "string")
       || typeof entry.resultId !== "string" || !entry.resultId || typeof entry.nodeId !== "string" || !entry.nodeId
       || !Number.isSafeInteger(ordinal)) throw new TypeError("画布结果索引条目字段无效。");
     const key = JSON.stringify([projectId, entry.nodeId]);
@@ -367,7 +369,7 @@ function assertProjectResultIndexEntries(projectId, entries) {
 
 function loadProjectBatches(transaction, projectId, cache, onReady, abort) {
   const cached = cache.get(projectId);
-  if (Array.isArray(cached)) {
+  if (cached instanceof Map) {
     onReady(cached);
     return;
   }
@@ -379,8 +381,9 @@ function loadProjectBatches(transaction, projectId, cache, onReady, abort) {
   cache.set(projectId, pending);
   const request = transaction.objectStore("batches").index("projectId").getAll(projectId);
   request.onsuccess = () => {
-    cache.set(projectId, request.result);
-    pending.callbacks.forEach((callback) => callback(request.result));
+    const byTask = indexTaskBatches(request.result);
+    cache.set(projectId, byTask);
+    pending.callbacks.forEach((callback) => callback(byTask));
   };
   request.onerror = () => abort(request.error || new Error("画布结果批次读取失败。"));
 }
@@ -1469,7 +1472,7 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
         request.onsuccess = () => {
           const current = request.result;
           if (summary.updatedAt === null || current?.recordType !== "project-summary"
-            || current.projectUpdatedAt !== summary.updatedAt) stale.push(summary);
+            || current.indexVersion !== RESULT_INDEX_VERSION || current.projectUpdatedAt !== summary.updatedAt) stale.push(summary);
           remaining -= 1;
           if (!remaining) result = stale;
         };
@@ -1498,6 +1501,7 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
             resultId: resultIndexProjectKey(normalizedSummary.id),
             projectId: normalizedSummary.id,
             recordType: "project-summary",
+            indexVersion: RESULT_INDEX_VERSION,
             projectUpdatedAt: normalizedSummary.updatedAt,
             updatedAt: typeof normalizedSummary.updatedAt === "number" ? normalizedSummary.updatedAt : 0
           });
@@ -1516,11 +1520,7 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
     const scopedProjectIds = projectIds.map((id) => assertStoredId(id, "来源画布"));
     if (new Set(scopedProjectIds).size !== scopedProjectIds.length) throw new TypeError("画布结果索引范围不能重复。");
     assertPlainRecord(filters, "画布结果筛选条件");
-    filterAssetMetadata([], filters);
-    const offset = filters.offset ?? 0;
-    const limit = filters.limit ?? 50;
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("分页起点无效。");
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError("分页数量无效。");
+    const page = createAssetPage(filters);
     const selectedProjectIds = filters.projectId
       ? scopedProjectIds.filter((id) => id === filters.projectId)
       : scopedProjectIds;
@@ -1530,20 +1530,11 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
       const tagStore = transaction.objectStore("resultTags");
       const batchCache = new Map();
       let projectOffset = 0;
-      let total = 0;
-      let items = [];
-      let result = { items, total, offset, limit, nextOffset: null };
-
-      const finish = () => {
-        result = {
-          items, total, offset, limit,
-          nextOffset: offset + items.length < total ? offset + items.length : null
-        };
-      };
+      let result;
 
       const readProject = () => {
         if (projectOffset >= selectedProjectIds.length) {
-          finish();
+          result = page.finish();
           return;
         }
         const projectId = selectedProjectIds[projectOffset++];
@@ -1565,10 +1556,7 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
             const tagRequest = tagStore.get(JSON.stringify([record.projectId, record.nodeId]));
             tagRequest.onsuccess = () => {
               try {
-                const batchIds = batches
-                  .filter((batch) => Array.isArray(batch?.taskIds) && batch.taskIds.includes(record.taskId))
-                  .map(({ batchId }) => batchId)
-                  .filter((batchId, index, values) => typeof batchId === "string" && values.indexOf(batchId) === index);
+                const batchIds = [...(batches.get(record.taskId) || [])];
                 const { recordType, projectUpdatedAt, updatedAt, ordinal, ...metadata } = record;
                 const entry = {
                   ...metadata,
@@ -1576,10 +1564,7 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
                   tags: normalizeTags(Array.isArray(tagRequest.result?.tags) ? tagRequest.result.tags : []),
                   batchIds
                 };
-                if (filterAssetMetadata([entry], filters).length) {
-                  if (total >= offset && items.length < limit) items.push(entry);
-                  total += 1;
-                }
+                page.add(entry);
                 cursor.continue();
               } catch (error) {
                 abort(error);
@@ -1626,10 +1611,7 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
             const completePart = () => {
               completedParts += 1;
               if (completedParts !== 2) return;
-              const batchIds = batchRows
-                .filter((batch) => Array.isArray(batch?.taskIds) && batch.taskIds.includes(row.taskId))
-                .map(({ batchId }) => batchId)
-                .filter((batchId, itemIndex, values) => typeof batchId === "string" && values.indexOf(batchId) === itemIndex);
+              const batchIds = [...(batchRows.get(row.taskId) || [])];
               result[index] = { ...metadata, resultId: row.nodeId, tags, batchIds };
             };
             const tagRequest = tagStore.get(JSON.stringify([reference.projectId, reference.resultId]));
@@ -1649,24 +1631,15 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
 
   function listFavoriteMetadataPage(filters = {}) {
     assertPlainRecord(filters, "收藏素材筛选条件");
-    filterAssetMetadata([], filters);
-    const offset = filters.offset ?? 0;
-    const limit = filters.limit ?? 50;
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("分页起点无效。");
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new RangeError("分页数量无效。");
+    const page = createAssetPage(filters);
     return runTransaction(databasePromise, "savedFavorites", "readonly", (transaction, abort) => {
       const store = transaction.objectStore("savedFavorites");
       const cursorRequest = store.openCursor();
-      let total = 0;
-      let items = [];
-      let result = { items, total, offset, limit, nextOffset: null };
+      let result;
       cursorRequest.onsuccess = (event) => {
         const cursor = event.target?.result;
         if (!cursor) {
-          result = {
-            items, total, offset, limit,
-            nextOffset: offset + items.length < total ? offset + items.length : null
-          };
+          result = page.finish();
           return;
         }
         try {
@@ -1686,10 +1659,7 @@ export function createWorkbenchDb({ indexedDB = globalThis.indexedDB, idbKeyRang
             batchIds: [...new Set(sourceRefs.flatMap((source) => Array.isArray(source.batchIds) ? source.batchIds : []))],
             tags: normalizeTags(record.tags || [])
           };
-          if (filterAssetMetadata([metadata], filters).length) {
-            if (total >= offset && items.length < limit) items.push(record);
-            total += 1;
-          }
+          page.add(metadata, record);
           cursor.continue();
         } catch (error) {
           abort(error);

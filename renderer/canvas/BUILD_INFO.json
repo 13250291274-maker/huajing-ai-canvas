@@ -1,5 +1,5 @@
 {
-  "version": "3.0.2",
+  "version": "3.3.0",
   "minimumChromeVersion": "102",
   "files": [
     "BUILD_INFO.json",
@@ -210,7 +210,10 @@
     "workbench/ui/assistantPanel.mjs",
     "workbench/ui/creativeFlowPanel.mjs",
     "workbench/ui/creativeStudioPanel.mjs",
+    "workbench/ui/exportControls.mjs",
+    "workbench/ui/galleryComparison.mjs",
     "workbench/ui/galleryPanel.mjs",
+    "workbench/ui/gallerySearch.mjs",
     "workbench/ui/productProof.mjs",
     "workbench/ui/recipePanel.mjs",
     "workbench/ui/refinementCompareView.mjs",
