@@ -246,7 +246,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
   // ===== 诊断模块结束 =====
 
   // src/shared/protocol.ts
-  var CHATOPENS_ADAPTER_VERSION = 13;
+  var CHATOPENS_ADAPTER_VERSION = 15;
   const deliveryPolicy = globalThis.__jsbResultDeliveryPolicy;
   var taskTypes = /* @__PURE__ */ new Set([
     "RUN_TASK",
@@ -315,8 +315,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
   // ---- A1 选择器配置化 ----
   // 规则可存到 chrome.storage.local 的 "adapterRules"，无需重装即可覆盖/增加选择器。
   var DEFAULT_ADAPTER_RULES = {
-    composer: ['#prompt-textarea','[data-testid="composer-input"]','[data-test-id="composer-input"]','rich-textarea [contenteditable="true"]','.ql-editor[contenteditable="true"]','textarea[placeholder*="Message" i]','textarea[placeholder*="prompt" i]','textarea[placeholder*="Ask" i]','textarea[placeholder*="发送"]','textarea[placeholder*="提问"]','[contenteditable="true"][role="textbox"]','[contenteditable="true"][aria-label*="prompt" i]','[contenteditable="true"][aria-label*="message" i]','[contenteditable="true"][data-placeholder]','[data-message-input]','[data-testid="chat-input"]','[data-testid="prompt-form"] [contenteditable="true"]','form [contenteditable="true"]'],
-    sendButton: ['[data-testid*="send-button"]','[data-test-id*="send-button"]','[data-testid*="send-prompt"]','[data-test-id*="send-prompt"]','[data-testid="send-button"]','[data-test-id="send-button"]','button.send-button','button[type="submit"]','button[aria-label*="Send" i]','button[aria-label*="发送"]','button[aria-label*="提交"]','button[aria-label*="send prompt" i]','button[title*="Send" i]','button[title*="发送"]','button[mattooltip*="Send" i]','button[data-tooltip*="Send" i]'],
+    composer: ['#prompt-textarea','[contenteditable="plaintext-only"][role="textbox"]','[data-testid="composer"] textarea','[data-test-id="input-area"] textarea','textarea[placeholder*="输入"]','textarea[placeholder*="询问"]','[contenteditable="true"][aria-label*="输入"]','[contenteditable="true"][aria-label*="提问"]','[data-testid="composer-input"]','[data-test-id="composer-input"]','rich-textarea [contenteditable="true"]','.ql-editor[contenteditable="true"]','textarea[placeholder*="Message" i]','textarea[placeholder*="prompt" i]','textarea[placeholder*="Ask" i]','textarea[placeholder*="发送"]','textarea[placeholder*="提问"]','[contenteditable="true"][role="textbox"]','[contenteditable="true"][aria-label*="prompt" i]','[contenteditable="true"][aria-label*="message" i]','[contenteditable="true"][data-placeholder]','[data-message-input]','[data-testid="chat-input"]','[data-testid="prompt-form"] [contenteditable="true"]','form [contenteditable="true"]'],
+    sendButton: ['#composer-submit-button','[data-testid="composer-submit-button"]','[data-test-id="composer-submit-button"]','[data-testid*="send-button"]','[data-test-id*="send-button"]','[data-testid*="send-prompt"]','[data-test-id*="send-prompt"]','[data-testid="send-button"]','[data-test-id="send-button"]','button.send-button','button[type="submit"]','button[aria-label*="Send" i]','button[aria-label*="发送"]','button[aria-label*="提交"]','button[aria-label*="send prompt" i]','button[title*="Send" i]','button[title*="发送"]','button[mattooltip*="Send" i]','button[data-tooltip*="Send" i]'],
     uploadInput: ["#upload-files",'[data-testid="upload-photos-input"]','[data-test-id="upload-files"]','input[type="file"][accept*="image"]:not([capture])','input[type="file"][accept*="video"]:not([capture])'],
     attachmentButton: ['#composer-plus-btn','[data-testid="composer-plus-btn"]','[data-test-id="upload-file-button"]','button[aria-label*="Attach" i]','button[aria-label*="Upload" i]','button[aria-label*="添加文件"]','button[aria-label*="上传文件"]','button[aria-label*="Add file" i]','button[mattooltip*="Upload" i]']
   };
@@ -327,7 +327,12 @@ function mirrorFallbackOrder(preferredMirrorId) {
       const def = DEFAULT_ADAPTER_RULES[key];
       const ov = override[key];
       const providerSelectors = globalThis.__jsbAiProviderPolicy?.selectorsForProvider(CURRENT_PROVIDER, key, []) || [];
-      merged[key] = [...(Array.isArray(ov) ? ov : []), ...providerSelectors, ...def];
+      // Ignore a broken custom selector without disabling all built-in matches.
+      const valid = (Array.isArray(ov) ? ov : []).filter(selector => {
+        if (typeof selector !== "string" || !selector.trim()) return false;
+        try { document.querySelector(selector); return true; } catch { return false; }
+      });
+      merged[key] = [...new Set([...valid, ...providerSelectors, ...def])];
     }
     return merged;
   }
@@ -362,6 +367,10 @@ function mirrorFallbackOrder(preferredMirrorId) {
   function roleForChatTurn(turn) {
     if (turn.matches?.(globalThis.__jsbAiProviderPolicy?.selectorsForProvider(CURRENT_PROVIDER, "assistantTurn", []).join(",") || "__no_assistant_selector__")) return "assistant";
     if (turn.matches?.(globalThis.__jsbAiProviderPolicy?.selectorsForProvider(CURRENT_PROVIDER, "userTurn", []).join(",") || "__no_user_selector__")) return "user";
+    if (CURRENT_PROVIDER === "chatopens") {
+      if (turn.matches?.('model-response,[data-test-id="model-response"]')) return "assistant";
+      if (turn.matches?.('user-query,[data-test-id="user-query"]')) return "user";
+    }
     const direct = turn.getAttribute("data-turn") || turn.getAttribute("data-message-author-role") || turn.getAttribute("data-role") || turn.getAttribute("data-message-author");
     if (direct === "assistant" || direct === "user") return direct;
     if (turn.querySelector('[data-message-author-role="assistant"], [data-role="assistant"], [data-message-author="assistant"]')) return "assistant";
@@ -380,7 +389,10 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const shells = chatTurnShells().filter((turn) => roleForChatTurn(turn) === role);
     const directNodes = [...document.querySelectorAll(selector)];
     const directRoots = directNodes.map((node) => node.closest(chatTurnShellSelector) || node);
-    return uniqueTopLevelElements([...shells, ...directRoots]);
+    return uniqueTopLevelElements([...shells, ...directRoots]).sort((a, b) => {
+      const order = a.compareDocumentPosition?.(b);
+      return order & 4 ? -1 : order & 2 ? 1 : 0;
+    });
   }
   function assistantTurns() {
     return turnsForRole("assistant");
@@ -423,11 +435,15 @@ function mirrorFallbackOrder(preferredMirrorId) {
       '[data-testid="prompt-form"] [contenteditable="true"]',
       'form [contenteditable="true"]'
     ]);
-    const all = [];
+    const editable = 'textarea, input[type="text"], [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]';
     for (const selector of selectors) {
-      all.push(...document.querySelectorAll(selector));
+      for (const match of document.querySelectorAll(selector)) {
+        const el = match.matches(editable) ? match : match.querySelector(editable);
+        if (!el || el.disabled || el.readOnly || !isElementVisible(el)) continue;
+        if (el.closest('[inert], [aria-hidden="true"], [aria-disabled="true"], [role="search"], [data-message-author-role]')) continue;
+        return el;
+      }
     }
-    return all.find((el) => isElementVisible(el)) || all[0] || void 0;
   }
   function isElementVisible(element) {
     if (!(element instanceof HTMLElement)) return false;
@@ -511,43 +527,41 @@ function mirrorFallbackOrder(preferredMirrorId) {
       'button[data-tooltip*="Send" i]'
     ]);
     const region = findComposerRegion();
-    const roots = [region, document].filter(Boolean);
-    for (const root of roots) {
-      for (const selector of directSelectors) {
-        const buttons = [...root.querySelectorAll(selector)].filter((el) => el instanceof HTMLButtonElement && isElementVisible(el));
-        const enabled = buttons.find((button) => !button.disabled && button.getAttribute("aria-disabled") !== "true");
-        if (enabled) return enabled;
-        if (buttons[0]) return buttons[0];
-      }
+    if (!region) return;
+    const excluded = /stop|停止|中止|microphone|语音|voice|attach|upload|上传|添加|remove|删除|关闭|取消|cancel|feedback|反馈|搜索|search|resend|重新发送/i;
+    const named = /(?:^|[\s_-])(?:send|submit)(?:$|[\s_-])|发送|提交/i;
+    const local = region !== document.body && region !== document.documentElement;
+    const candidates = new Set();
+    for (const selector of directSelectors) {
+      for (const el of region.querySelectorAll(selector)) candidates.add(el);
     }
-    if (!region) return void 0;
+    for (const el of region.querySelectorAll('button, [role="button"]')) {
+      if (named.test(buttonLabel(el))) candidates.add(el);
+    }
+    const usable = el => el.matches('button, [role="button"]') && isElementVisible(el)
+      && !el.closest('[inert], [aria-hidden="true"], [role="search"], [data-message-author-role]')
+      && !excluded.test(buttonLabel(el));
+    const matches = [...candidates].filter(usable);
+    const explicit = matches.filter(el => named.test(buttonLabel(el)) || el.id === "composer-submit-button");
+    // Never substitute a generic form submit for a disabled send control.
+    const choose = items => {
+      const enabled = items.filter(el => !el.disabled && el.getAttribute("aria-disabled") !== "true");
+      if (enabled.length === 1) return enabled[0];
+      if (items.length === 1) return items[0];
+    };
+    if (explicit.length) return choose(explicit);
+    if (local && matches.length) return choose(matches);
+    // A few mirrors mount the send control beside the editable wrapper.
     const composer = findComposer();
-    const composerRect = composer?.getBoundingClientRect();
-    const candidates = [...region.querySelectorAll("button")].filter((button) => isElementVisible(button));
-    const rejected = /stop|停止|mic|microphone|语音|voice|attach|upload|上传|添加|plus|tool|工具|model|模型|remove|删除|close|关闭/i;
-    const preferred = /send|发送|submit|提交|arrow|up-arrow|prompt-submit|composer-submit/i;
-    let best;
-    let bestScore = -Infinity;
-    for (const button of candidates) {
-      const label = buttonLabel(button);
-      if (rejected.test(label)) continue;
-      let score = 0;
-      if (button.type === "submit") score += 100;
-      if (preferred.test(label)) score += 80;
-      if (!button.disabled && button.getAttribute("aria-disabled") !== "true") score += 30;
-      const rect = button.getBoundingClientRect();
-      if (composerRect) {
-        if (rect.left >= composerRect.left + composerRect.width * 0.55) score += 20;
-        if (rect.top >= composerRect.top - 10) score += 10;
-      }
-      if (button.querySelector("svg")) score += 5;
-      if (rect.width >= 28 && rect.width <= 72 && rect.height >= 28 && rect.height <= 72) score += 5;
-      if (score > bestScore) {
-        bestScore = score;
-        best = button;
-      }
-    }
-    return bestScore >= 35 ? best : void 0;
+    if (!composer || !local || composer.closest('form')) return;
+    const box = composer.getBoundingClientRect();
+    const nearby = [...document.querySelectorAll('button, [role="button"]')].filter(el => {
+      if (el.closest("form") || !usable(el) || !named.test(buttonLabel(el))) return false;
+      const rect = el.getBoundingClientRect();
+      return rect.bottom >= box.top - 48 && rect.top <= box.bottom + 100
+        && rect.left <= box.right + 140 && rect.right >= box.left - 48;
+    });
+    return choose(nearby);
   }
   function findComposerRegion() {
     const composer = findComposer();
@@ -570,7 +584,18 @@ function mirrorFallbackOrder(preferredMirrorId) {
       while (region && sendControls.length && !sendControls.some((button) => region.contains(button))) {
         region = region.parentElement;
       }
-      return region ?? composer?.closest("form") ?? composer?.parentElement;
+      return region && region !== document.body && region !== document.documentElement
+        ? region : composer?.closest("form") ?? composer?.parentElement;
+    }
+    if (CURRENT_PROVIDER === "chatopens") {
+      const host = composer?.closest('[data-testid="composer"], [data-type="unified-composer"], [data-testid="prompt-form"]');
+      const form = composer?.closest("form");
+      // Some versions mount the thumbnail strip beside the inner editor form.
+      // The form itself may also match unified-composer, hiding its outer host.
+      const outer = form?.parentElement?.closest?.('[data-testid="composer"], [data-type="unified-composer"], [data-testid="prompt-form"]');
+      if (outer && outer !== document.body && outer !== document.documentElement) return outer;
+      if (host && form && host !== form) return form.contains(host) ? form : host;
+      if (host || form) return host || form;
     }
     return composer?.closest('form, [data-testid="composer"], [data-type="unified-composer"]') ?? composer?.parentElement;
   }
@@ -596,25 +621,21 @@ function mirrorFallbackOrder(preferredMirrorId) {
       '.ql-image-uploader input[type="file"]',
       'input[name="image"][type="file"]'
     ]);
+    const region = findComposerRegion();
+    const composer = findComposer();
+    const usable = el => el.matches('input[type="file"]') && !el.disabled && !el.hasAttribute("capture")
+      && !el.closest('[inert], [role="search"]') && (!el.form || el.form.contains(composer));
+    const local = [...(region?.querySelectorAll('input[type="file"]') || [])].filter(usable);
+    if (local.length === 1) return local[0];
     for (const selector of knownSelectors) {
-      const found = [...document.querySelectorAll(selector)].filter((els) => !els.disabled);
+      const found = [...(local.length ? region : document).querySelectorAll(selector)].filter(usable);
       const visible = found.find((el) => isElementVisible(el));
       if (visible) return visible;
       if (found[0]) return found[0];
     }
-    // 镜像站点常把隐藏 input 包在可见 label 里，点 label 也会打开选择器。
-    const labelInputs = [...document.querySelectorAll("label")].filter((l) => l.querySelector('input[type="file"]'));
-    const visLabel = labelInputs.find((l) => isElementVisible(l));
-    if (visLabel) return visLabel.querySelector('input[type="file"]');
-    // 全文档扫描任意文件输入（注意跳过 capture/禁用）。
-    const all = [...document.querySelectorAll('input[type="file"]')].filter((el) => !el.disabled);
-    const allVisible = all.find((el) => isElementVisible(el));
-    if (allVisible) return allVisible;
-    if (all[0]) return all[0];
-    // 最后兜底：穿透 Shadow DOM 找文件输入（Angular Material 组件常如此）。
-    const deep = deepQueryAll(document, 'input[type="file"]').filter((el) => !el.disabled);
-    const deepVisible = deep.find((el) => isElementVisible(el));
-    return deepVisible || deep[0] || void 0;
+    if (local.length > 1) return;
+    const deep = deepQueryAll(document, 'input[type="file"]').filter(usable);
+    return deep.length === 1 ? deep[0] : void 0;
   }
   function findAttachmentButton() {
     const directSelectors = (Array.isArray(ADAPTER_RULES.attachmentButton) ? ADAPTER_RULES.attachmentButton : [
@@ -643,14 +664,16 @@ function mirrorFallbackOrder(preferredMirrorId) {
       'button[data-testid*="upload"]',
       'button[data-test-id*="upload"]'
     ]);
-    const direct = document.querySelector(directSelectors.join(","));
+    const root = findComposerRegion() || document;
+    const direct = [...root.querySelectorAll(directSelectors.join(","))].find(el => isElementVisible(el)
+      && !/remove|删除|移除/i.test(buttonLabel(el)) && !el.disabled && el.getAttribute("aria-disabled") !== "true");
     if (direct) return direct;
     const labelRe = /添加文件|上传文件|add file|attach|upload|插入|添加|^\+$|^add$/i;
     const rejected = /stop|停止|发送|submit|send|mic|microphone|语音|voice|model|模型|remove|删除|关闭|close/i;
     const region = findComposerRegion();
     const scope = region || document;
     const candidates = [...scope.querySelectorAll("button")].filter((el) => isElementVisible(el));
-    const byLabel = candidates.find((b) => labelRe.test(((b.getAttribute("aria-label") || b.getAttribute("title") || b.innerText || b.textContent) || "").trim()));
+    const byLabel = candidates.find((b) => !b.disabled && !rejected.test(buttonLabel(b)) && labelRe.test(((b.getAttribute("aria-label") || b.getAttribute("title") || b.innerText || b.textContent) || "").trim()));
     if (byLabel) return byLabel;
     const composer = findComposer();
     const cr = composer && composer.getBoundingClientRect();
@@ -721,13 +744,33 @@ function mirrorFallbackOrder(preferredMirrorId) {
     // Prefer one control per file over nested cards or persistent attachment toolbars.
     if (region.ownerDocument) {
       const controls=[...region.querySelectorAll([
+        'button[aria-label*="移除图片"]','button[aria-label*="删除图片"]',
+        'button[data-test-id*="remove-file"]','button[data-testid*="remove-file"]',
         'button[aria-label*="Remove file" i]', 'button[aria-label*="Remove attachment" i]',
         'button[aria-label*="Remove image" i]', 'button[aria-label*="移除附件"]',
         'button[aria-label*="删除附件"]', 'button[aria-label*="移除文件"]','button[aria-label*="删除文件"]'
       ].join(","))].filter(isElementVisible);
-      if (controls.length) return controls.length;
-      const cards=[...region.querySelectorAll('[data-testid="composer-attachment"],[data-testid^="file-thumbnail"],[data-testid="attachment-preview"],[data-testid="composer-file"],file-chip,.file-preview,.image-preview,.attachment-preview,.uploaded-file')].filter(isElementVisible);
-      if (cards.length) return cards.filter(x=>!cards.some(y=>x!==y && y.contains(x))).length;
+      // The empty plus button on ChatOpens also has composer-attachment-surface.
+      // Count only populated cards. A close button can sit outside the preview.
+      const markers = [
+        '[data-testid="composer-attachment"]','[data-test-id="attachment-preview"]',
+        '[data-test-id="file-preview"]','[data-testid^="file-thumbnail"]',
+        '[data-testid="attachment-preview"]','[data-testid="composer-file"]',
+        'file-preview','attachment-preview','uploader-file-preview','file-chip',
+        '.file-preview','.image-preview','.attachment-preview','.uploaded-file',
+        '[class*="file-item"]','[class*="file-chip"]','[class*="image-preview"]',
+        '[class*="attachment-preview"]','[class*="upload-list"] img'
+      ].join(",");
+      const cards = [...region.querySelectorAll(markers)].filter(isElementVisible);
+      const surfaces = [...region.querySelectorAll('.composer-attachment-surface,[data-testid^="attachment-"]')]
+        .filter(el => isElementVisible(el) && !el.matches('#composer-plus-btn,[data-testid="composer-plus-btn"]')
+          && (el.querySelector('img[src], [data-file-id], video[src]') || el.hasAttribute('data-file-id')
+            || /(?:remove|删除|移除)/i.test(el.getAttribute("aria-label") || "")));
+      const roots = list => list.filter(el => !list.some(parent => parent !== el && parent.contains(el)));
+      const outer = roots(cards);
+      const populated = roots(surfaces);
+      const distinct = populated.filter(el => !outer.some(card => card.contains(el) || el.contains(card)));
+      return Math.max(outer.length + distinct.length, controls.length);
     }
     const previews = region.querySelectorAll([
       '[data-testid="composer-attachment"]',
@@ -813,6 +856,19 @@ function mirrorFallbackOrder(preferredMirrorId) {
   }
   function composerIsUploading() {
     const region = findComposerRegion();
+    if (region?.ownerDocument) {
+      const progress = region.querySelectorAll('[role="progressbar"],[aria-busy="true"],mat-progress-spinner,mat-spinner,[data-testid*="upload-progress"],[data-testid*="attachment-loading"],[aria-label*="Uploading" i],[aria-label*="正在上传"]');
+      return [...progress].some(el => {
+        if (!isElementVisible(el)) return false;
+        if (CURRENT_PROVIDER !== "chatopens") return true;
+        const label = el.getAttribute("aria-label") || "";
+        if (/字数|字符数|剩余用量|character count|token usage/i.test(label)) return false;
+        if (el.matches('[aria-busy="true"]:not([role="progressbar"])')
+          && !el.closest('[data-testid*="upload"],[data-testid*="attachment"],.composer-attachment-surface,.file-preview')
+          && !/upload|上传/i.test(label) && !countComposerAttachments()) return false;
+        return true;
+      });
+    }
     if (CURRENT_PROVIDER === "gemini" && region && [...region.querySelectorAll(
       '[role="progressbar"], [aria-busy="true"], mat-progress-spinner, mat-spinner'
     )].some(isElementVisible)) return true;
@@ -822,6 +878,11 @@ function mirrorFallbackOrder(preferredMirrorId) {
       '[aria-label*="Uploading" i]',
       '[aria-label*="\u6B63\u5728\u4E0A\u4F20"]'
     ].join(",")));
+  }
+  function visibleStopButton() {
+    return [...document.querySelectorAll(stopSelector)].find(el => isElementVisible(el)
+      && !el.closest('[inert], [aria-hidden="true"], [data-message-author-role], [role="search"]')
+      && !/stop (?:reading|listening|speaking)|停止(?:朗读|播放|录音)/i.test(buttonLabel(el)));
   }
   function hasProminentLoginCta() {
     const labelRe = /^(log\s*in|sign\s*in|登录|登入)$/i;
@@ -1024,6 +1085,72 @@ function mirrorFallbackOrder(preferredMirrorId) {
     selection.addRange(range);
     return true;
   }
+  // A new mirror tab can restore an unsent draft from another task. Never
+  // overwrite it implicitly. A trusted click may park its plain text in this
+  // page only, after checking that the document and the draft have not changed.
+  async function resolveChatOpensDraft(input, editor) {
+    const original = composerText(editor);
+    const key = input.projectId + ":" + input.taskId;
+    const signal = activeDeliveries.get(key)?.signal;
+    const panel = document.createElement("aside");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "画境参考图上传");
+    panel.style.cssText = "position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:2147483647;width:min(420px,90vw);box-sizing:border-box;padding:16px;border-radius:14px;border:1px solid #536984;background:#17212e;color:#f4f7ff;box-shadow:0 10px 32px #0005;font:14px/1.6 system-ui";
+    const title = document.createElement("strong");
+    title.textContent = "画境 · 网页中已有另一段文字";
+    const detail = document.createElement("div");
+    detail.style.cssText = "margin:8px 0 12px;color:#d5deeb";
+    detail.textContent = "继续后，原文会以纯文字暂存在此页，刷新或关闭后消失。当前任务将上传 " + input.images.length + " 张参考图并发送画布提示词。";
+    const makeButton = (text, primary) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = text;
+      button.style.cssText = "padding:7px 12px;margin:4px 8px 0 0;border:0;border-radius:8px;font:inherit;cursor:pointer;color:white;background:" + (primary ? "#2865c9" : "#3d4a5d");
+      return button;
+    };
+    const proceed = makeButton("暂存原文，继续上传", true);
+    const cancel = makeButton("保留原文，停止任务", false);
+    proceed.dataset.hjDraftContinue = "1";
+    cancel.dataset.hjDraftCancel = "1";
+    panel.append(title, detail, proceed, cancel);
+    document.body.append(panel);
+    const accepted = await new Promise(resolve => {
+      const finish = answer => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        proceed.onclick = cancel.onclick = null;
+        resolve(answer);
+      };
+      const abort = () => finish(false);
+      const timer = setTimeout(abort, 120000);
+      proceed.onclick = event => { if (event.isTrusted) finish(true); };
+      cancel.onclick = event => { if (event.isTrusted) finish(false); };
+      signal?.addEventListener("abort", abort, {once:true});
+      if (signal?.aborted) abort();
+    });
+    panel.remove();
+    if (!accepted) throw new AdapterError("manual_action_required", "网页中有另一段草稿，已保留原文。本次未上传或发送");
+    assertExpectedConversation(input.expectedConversationUrl);
+    if (signal?.aborted || !editor.isConnected || editor !== findComposer() || composerText(editor) !== original
+      || countComposerAttachments() || composerIsUploading() || visibleStopButton()) {
+      throw new AdapterError("manual_action_required", "确认期间网页内容有变化，已保留草稿，未上传或发送");
+    }
+    // The text stays out of task logs, prompts and persistent storage.
+    const saved = document.createElement("textarea");
+    saved.readOnly = true;
+    saved.dataset.hjSavedDraft = "1";
+    saved.setAttribute("aria-label","原网页草稿");
+    saved.style.cssText = "display:block;box-sizing:border-box;width:100%;margin:8px 0;height:70px;color:#edf3ff;background:#101826;border:1px solid #536984";
+    saved.value = original;
+    const close = makeButton("移除暂存文字", false);
+    close.onclick = event => { if (event.isTrusted) panel.remove(); };
+    title.textContent = "原网页草稿 · 请在刷新或关页前复制";
+    panel.replaceChildren(title, saved, close);
+    document.body.append(panel);
+    setComposerText(editor, "");
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+
   function isStalePromptEnhancerDraft(text) {
     const normalized = normalizeTurnText(text || "");
     return normalized.startsWith("你是专业的 AI 生图提示词编辑器。")
@@ -1307,23 +1434,24 @@ function mirrorFallbackOrder(preferredMirrorId) {
   // 返回 { ok, attached }：ok=全部成功；attached=成功几张（部分成功时调用方只对剩余图片走后续招数）。
   async function pasteUploadImages(images, ledger = createUploadDeliveryLedger(images)) {
     images = ledger?.next?.() || images;
-    const composer = findComposer();
+    let composer = findComposer();
     if (!composer || typeof DataTransfer === "undefined") return { ok: false, attached: 0 };
     const region = findComposerRegion() || composer.parentElement;
     const countSeen = () => {
       const c = countComposerAttachments();
-      if (ledger?.strict || c > 0 || (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini")) return c;
+      if (region?.ownerDocument || ledger?.strict || c > 0 || (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini")) return c;
       return region ? region.querySelectorAll("img, [class*='attachment'], [class*='preview'], [class*='file']").length : 0;
     };
+    let consumed = false;
     const dispatchPaste = (transfer) => {
       try {
-        composer.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer }));
+        consumed = composer.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer })) === false;
         return true;
       } catch (e) {
         try {
           const evt = new Event("paste", { bubbles: true, cancelable: true });
           Object.defineProperty(evt, "clipboardData", { value: transfer });
-          composer.dispatchEvent(evt);
+          consumed = composer.dispatchEvent(evt) === false;
           return true;
         } catch (e2) {
           return false;
@@ -1337,6 +1465,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     // 这里显式记录真正成功的对象。
     const deliveredItems = [];
     for (let index = 0; index < images.length; index += 1) {
+      if (ledger.checkPage) composer = ledger.checkPage();
       const before = countSeen();
       const transfer = new DataTransfer();
       try {
@@ -1349,30 +1478,65 @@ function mirrorFallbackOrder(preferredMirrorId) {
         }
         transfer.items.add(uniqueFile);
       } catch (e) {
+        if (ledger.strict) throw new AdapterError("upload_failed", "第 " + (index + 1) + " 张参考图解码失败，已停止上传");
         continue;
       }
       if (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini" && (
         composer !== findComposer() || !composer.isConnected || normalizeTurnText(composerText(composer) || "")
-        || before !== index || composerIsUploading() || document.querySelector(stopSelector)
+        || before !== index || composerIsUploading() || (typeof visibleStopButton === "function" ? visibleStopButton() : document.querySelector(stopSelector))
       )) throw new AdapterError("manual_action_required", "Gemini 上传期间页面已变化，请核对原窗口");
+      if (ledger.cancelled?.()) throw new AdapterError("cancelled", "任务已取消");
       if (ledger.strict && (before !== index || !composer.isConnected || composer!==findComposer() || ledger.cancelled?.()
-        || normalizeTurnText(composerText(composer) || ""))) {
+        || normalizeTurnText(composerText(composer) || "") !== (ledger.expectedDraft || ""))) {
         throw new AdapterError("manual_action_required","上传期间草稿或附件变化，请检查原网页");
+      }
+      if (ledger.checkPage) {
+        composer.focus({preventScroll:true});
+        if (ledger.checkPage() !== composer || countSeen() !== before || composerIsUploading()) {
+          throw new AdapterError("manual_action_required", "网页附件状态已变化，已停止上传");
+        }
       }
       if (!dispatchPaste(transfer)) break;
       let appeared = false;
+      let activity = false;
+      const canUsePicker = ledger.checkPage && !consumed && index === 0 && ledger.picker;
       try {
         await waitUntil(
-          () => countSeen() > before && (ledger?.strict ? !composerIsUploading()
-            : typeof CURRENT_PROVIDER === "undefined" || CURRENT_PROVIDER !== "gemini" || !composerIsUploading()),
-          2e4,
+          () => {
+            if (ledger.cancelled?.()) return true;
+            const count = countSeen();
+            const busy = (ledger.strict || (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini"))
+              && composerIsUploading();
+            if (busy || count !== before) activity = true;
+            return count > before && !busy;
+          },
+          canUsePicker ? 5000 : ledger.strict ? 60000 : 20000,
           new AdapterError("upload_failed", "粘贴后图片未出现"),
           `粘贴第${index + 1}张附件出现`
         );
         appeared = true;
       } catch (e) {}
+      if (ledger.cancelled?.()) throw new AdapterError("cancelled", "任务已取消");
+      if (!appeared && canUsePicker && !activity) {
+        ledger.checkPage();
+        if (!countSeen() && !composerIsUploading() && ledger.picker.isConnected) {
+          ledger.usePicker = true;
+          break;
+        }
+      }
+      if (!appeared && canUsePicker && activity) {
+        // Slow uploads can show their preview long before completion.
+        await waitUntil(() => ledger.cancelled?.() || (countSeen() === before + 1 && !composerIsUploading()), 55000,
+          new AdapterError("manual_action_required","网页已开始上传，未确认完成，请检查原网页"), "核对上传进度");
+        if (ledger.cancelled?.()) throw new AdapterError("cancelled", "任务已取消");
+        appeared = true;
+      }
       if (!appeared && typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini") {
         throw new AdapterError("manual_action_required", "不能确认 Gemini 已接收第 " + (index + 1) + " 张图。请检查原窗口，已停止补传和发送");
+      }
+      if (!appeared && !ledger.strict && typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "chatopens"
+          && (consumed || composerIsUploading() || countSeen() !== before)) {
+        throw new AdapterError("manual_action_required", "第 " + (index + 1) + " 张图已交给网页，上传状态未确认，请核对原网页");
       }
       if (!appeared && ledger.strict) throw new AdapterError("manual_action_required","无法确认第 "+(index+1)+" 张图是否上传，已停止重复投递");
       if (!appeared) break;
@@ -1401,7 +1565,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const region = findComposerRegion() || composer?.parentElement || null;
     const countSeen = () => {
       const c = countComposerAttachments();
-      if (ledger?.strict || c > 0 || (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini")) return c;
+      if (region?.ownerDocument || ledger?.strict || c > 0 || (typeof CURRENT_PROVIDER !== "undefined" && CURRENT_PROVIDER === "gemini")) return c;
       return region ? region.querySelectorAll("img, [class*='attachment'], [class*='preview'], [class*='file']").length : 0;
     };
     const waitForChatOpensUpload = CURRENT_PROVIDER === "chatopens" && !geminiMirrorUi;
@@ -1411,9 +1575,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
       // ChatOpens shows previews and enables Send before its file uploads complete.
       await waitUntil(
         () => Boolean(findComposer()) && countSeen() >= expectedCount
-          && !document.querySelector('[role="progressbar"][aria-label^="正在上传"], [role="progressbar"][aria-label^="Uploading" i]')
+          && (region?.ownerDocument || !document.querySelector('[role="progressbar"][aria-label^="正在上传"], [role="progressbar"][aria-label^="Uploading" i]'))
           && !composerIsUploading(),
-        3e4,
+        60000,
         new AdapterError("upload_failed", "ChatOpens 参考图未上传完成或有附件丢失；没有发送任务，请检查网页上的附件后重试"),
         "ChatOpens 参考图上传完成"
       );
@@ -1421,6 +1585,11 @@ function mirrorFallbackOrder(preferredMirrorId) {
     // v0.3.27：招序优化——粘贴已验证最快最通用（QQ/Chrome 均支持 paste 上传），放第一位；
     // v0.3.29：逐张粘贴并返回成功张数；部分成功时只对剩余图片继续招2/招3，避免重复上传。
     jsbDiagWrite("content", "uploadImages 招1: 逐张模拟粘贴", jsbDiagSnapshot());
+    if (ledger.checkPage && fileInput?.isConnected && (images.length === 1 || fileInput.multiple)
+      && fileInput.matches('#upload-files, [data-testid="upload-photos-input"], [data-test-id="upload-files"], input[type="file"][accept*="image" i]')
+      && (region?.contains(fileInput) || fileInput.id === "upload-files")) {
+      ledger.picker = fileInput;
+    }
     const pasteOutcome = await pasteUploadImages(images, ledger);
     if (pasteOutcome.ok) {
       jsbDiagWrite("content", "uploadImages 招1成功（全部粘贴）", { count: images.length });
@@ -1431,7 +1600,13 @@ function mirrorFallbackOrder(preferredMirrorId) {
       images = pasteOutcome.remaining || images.slice(pasteOutcome.attached);
     }
     if (images.length === 0) return finishUpload();
-    let resolvedInput = fileInput ?? findUploadInput();
+    let resolvedInput = fileInput?.isConnected === false ? findUploadInput() : fileInput ?? findUploadInput();
+    if (ledger.usePicker) {
+      ledger.checkPage();
+      if (resolvedInput !== ledger.picker || resolvedInput.disabled || countSeen() || composerIsUploading()) {
+        throw new AdapterError("manual_action_required", "上传入口或附件已变化，未重复上传");
+      }
+    }
     let openedAttachmentMenu = false;
     if (!resolvedInput) {
       jsbDiagWrite("content", "uploadImages 未直接找到 file input，尝试附件按钮", jsbDiagSnapshot());
@@ -1475,6 +1650,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
       }
     }
     if (resolvedInput) jsbDiagWrite("content", "uploadImages 已定位输入控件: " + resolvedInput.tagName + (resolvedInput.type ? "[" + resolvedInput.type + "]" : "") + (resolvedInput.accept ? " accept=" + resolvedInput.accept : ""), jsbDiagSnapshot());
+    if (ledger.cancelled?.()) throw new AdapterError("manual_action_required", "任务已取消");
+    ledger.checkPage?.();
     if (resolvedInput && typeof DataTransfer !== "undefined") {
       let attached = false, submittedFiles=false;
       try {
@@ -1488,7 +1665,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
         resolvedInput.dispatchEvent(new Event("change", { bubbles: true }));
         await waitUntil(
           () => countSeen() >= previousCount + images.length && (waitForChatOpensUpload || !composerIsUploading()),
-          8e3,
+          ledger.strict ? 30000 : 8000,
           new AdapterError("upload_failed", "参考图没有出现在 AI 输入区"),
           "招2附件出现 (pre=" + previousCount + ")"
         );
@@ -1505,13 +1682,15 @@ function mirrorFallbackOrder(preferredMirrorId) {
         }
       }
       if (attached) return finishUpload();
-      if (ledger.strict && submittedFiles) throw new AdapterError("manual_action_required","附件已交给网页，但结果不明确。请检查原网页，避免重复上传");
+      if (submittedFiles && (ledger.strict || (CURRENT_PROVIDER === "chatopens" && region?.ownerDocument))) throw new AdapterError("manual_action_required","附件已交给网页，但结果不明确。请检查原网页，避免重复上传");
     } else if (openedAttachmentMenu && typeof document !== "undefined" && typeof KeyboardEvent === "function") {
       try {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
       } catch {}
     }
     jsbDiagWrite("content", "uploadImages 招3: 模拟拖放", jsbDiagSnapshot());
+    if (ledger.cancelled?.()) throw new AdapterError("cancelled", "任务已取消");
+    ledger.checkPage?.();
     if (await dropUploadImages(images)) {
       ledger?.markDelivered?.(images);
       jsbDiagWrite("content", "uploadImages 招3成功（拖放）", jsbDiagSnapshot());
@@ -1559,6 +1738,10 @@ function mirrorFallbackOrder(preferredMirrorId) {
       : null;
     let lastProgressLogAt = 0;
     while (Date.now() - started <= timeoutMs) {
+      if (context?.projectId && typeof activeDeliveries !== "undefined"
+        && activeDeliveries.get(context.projectId + ":" + context.taskId)?.cancelled) {
+        throw new AdapterError("cancelled", "任务已取消");
+      }
       // v0.3.26：每 30s 记录一次等待进度，避免空等无迹可循
       if (Date.now() - lastProgressLogAt >= 3e4) {
         lastProgressLogAt = Date.now();
@@ -1586,7 +1769,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
       const result = extractResultsAfter(previousTurnCount, baselineGeneratedImageUrls, context);
       const signature = JSON.stringify(result.images.length ? result.imageGroups : result.responseText);
       const hasNewTurn = newTurns.length > 0;
-      const isGenerating = Boolean(document.querySelector(stopSelector));
+      const isGenerating = Boolean((typeof visibleStopButton === "function" ? visibleStopButton() : document.querySelector(stopSelector)));
       if (hasNewTurn && context?.projectId && result.images.length) surfacePreview(result,context,previewed);
       // 只适用于当前任务的新回复。仅识别整句模板，生成中及已有图片时跳过。
       if (CURRENT_PROVIDER === "gemini") {
@@ -1688,6 +1871,9 @@ function mirrorFallbackOrder(preferredMirrorId) {
     }
     if (!assertConversation()) throw new AdapterError("conversation_unavailable", "尚未确认原任务对话，已停止提取结果");
     const salvage = extractResultsAfter(previousTurnCount, baselineGeneratedImageUrls, context);
+    if (salvage.pendingImageCount) {
+      throw new AdapterError("result_capture_failed", "仍有图片未加载完成，已保留原会话，请仅回收结果");
+    }
     const hasRequiredSalvageImage = globalThis.__jsbAiProviderPolicy?.hasRequiredImageResult(context?.strictImageResult, salvage.images.length)
       ?? !(context?.strictImageResult && salvage.images.length === 0);
     if (!hasRequiredSalvageImage) {
@@ -1698,7 +1884,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
         + (excerpt ? "；AI 回复文字节选：" + excerpt : "；可回到原对话回收已有结果"));
     }
     // 超时不代表生成结束；仅按当前实际状态判断是否有可恢复结果。
-    if (globalThis.__jsbChatOpensPolicy?.hasAcceptableResult({ provider: CURRENT_PROVIDER, responseText: salvage.responseText, imageCount: salvage.images.length, requiresImageResult, generationSettled: !document.querySelector(stopSelector) }) ?? Boolean(salvage.responseText || salvage.images.length > 0)) return salvage;
+    if (globalThis.__jsbChatOpensPolicy?.hasAcceptableResult({ provider: CURRENT_PROVIDER, responseText: salvage.responseText, imageCount: salvage.images.length, requiresImageResult, generationSettled: !(typeof visibleStopButton === "function" ? visibleStopButton() : document.querySelector(stopSelector)) }) ?? Boolean(salvage.responseText || salvage.images.length > 0)) return salvage;
     jsbDiagWrite("content", "waitForCompletion 超时（" + Math.round((Date.now() - started) / 1e3) + "s），salvage: images=" + salvage.images.length + " text=" + String(salvage.responseText).slice(0, 80), jsbDiagSnapshot());
     throw new AdapterError("timeout", "等待 AI 生成结果超时");
   }
@@ -1801,8 +1987,10 @@ function mirrorFallbackOrder(preferredMirrorId) {
     throw new AdapterError("image_download_failed", `网页已出图，但图片读取失败：${lastError?.message || "请重试回传"}`);
   }
   function composerText(composer) {
+    if (!composer) return "";
     if (composer instanceof HTMLTextAreaElement || composer instanceof HTMLInputElement) return composer.value || "";
-    return composer.innerText || composer.textContent || "";
+    const value = composer.innerText || composer.textContent || "";
+    return /^[\s\u200b\ufeff]*$/u.test(value) ? "" : value;
   }
   function dispatchEnterToComposer(composer) {
     composer.focus();
@@ -1893,7 +2081,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const initialAttachmentCount = countComposerAttachments();
     const initialPromptOccurrences = promptOccurrenceCount(prompt);
     const previousAssistantTurnCount = assistantTurns().length;
-    const generationActiveBeforeSend = Boolean(document.querySelector(stopSelector));
+    const generationActiveBeforeSend = Boolean((typeof visibleStopButton === "function" ? visibleStopButton() : document.querySelector(stopSelector)));
     let attempted = false;
     const button = findSendButton();
     if (CURRENT_PROVIDER === "gemini") {
@@ -2008,12 +2196,18 @@ function mirrorFallbackOrder(preferredMirrorId) {
       const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(urls)));
       const source=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
       const meta={type:"HJ_STAGE",projectId,taskId,deliveryId,runId:cache.transferRun,source,index,total:groups.length};
-      const prev=await chrome.runtime.sendMessage(meta);
+      const sendStage = message => deliveryPolicy.withTimeout(
+        () => chrome.runtime.sendMessage(message), 30000, "图片暂存回执超时");
+      const prev = await sendStage(meta);
       if(prev?.error)throw new AdapterError("manual_action_required","回传来源或暂存区发生变化，请核对会话");
-      if(prev?.part)return prev.part;
+      if (prev?.part) {
+        for (const url of urls) cache.delete(url);
+        return prev.part;
+      }
       if(prev?.unsupported || !prev)return obtain(urls);
       const image=await obtain(urls);
-      const next=await chrome.runtime.sendMessage({...meta,image});
+      if (cache.signal?.aborted) throw new AdapterError("cancelled", "任务已取消");
+      const next = await sendStage({...meta,image});
       if(!next?.part)throw new AdapterError("image_download_failed","第 "+(index+1)+" 张图暂存校验失败，请仅重试回传");
       for(const url of urls)cache.delete(url);
       return next.part;
@@ -2021,6 +2215,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
     // Drain both workers even on a broken middle image. A retry only needs the missing slots.
     const failures=[];
     const images = await deliveryPolicy.mapLimit(groups, 2, async (urls,index)=>{
+      if (cache.signal?.aborted) throw new AdapterError("cancelled", "任务已取消");
       try { return await stage(urls,index); }
       catch(error) { failures.push({index,error}); return null; }
     });
@@ -2164,6 +2359,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
 
   async function submitTask(input) {
     jsbDiagWrite("content", "submitTask 开始 (promptLen=" + (input.prompt || "").length + ", images=" + (input.images || []).length + ")", jsbDiagSnapshot());
+    const generating = () => typeof visibleStopButton === "function" ? visibleStopButton() : document.querySelector(stopSelector);
     const geminiMirrorUi = input.uiAdapterProfile === "geminiMirror";
     const chatOpensWorkUi = input.uiAdapterProfile === "chatopensWork";
     const chatOpensChatUi = CURRENT_PROVIDER === "chatopens" && !geminiMirrorUi && !chatOpensWorkUi;
@@ -2171,13 +2367,13 @@ function mirrorFallbackOrder(preferredMirrorId) {
     const canInspectChatOpensAttachments = () => typeof document !== "undefined"
       && typeof document.querySelector === "function";
     const chatOpensUploadInProgress = () => canInspectChatOpensAttachments()
-      && Boolean(document.querySelector([
+      && (typeof composerIsUploading === "function" ? composerIsUploading() : Boolean(document.querySelector([
         '[data-testid*="upload-progress"]',
         '[data-testid*="attachment-loading"]',
         '[aria-label*="Uploading" i]',
         '[aria-label*="正在上传"]',
         '[role="progressbar"][aria-label^="正在上传"], [role="progressbar"][aria-label^="Uploading" i]'
-      ].join(",")));
+      ].join(","))));
     const chatOpensTaskAttachmentsReady = (expectedCount, uploadLedger) => {
       const deliveredCount = uploadLedger?.deliveredCount?.();
       return (!canInspectChatOpensAttachments() || countComposerAttachments() === expectedCount)
@@ -2245,20 +2441,31 @@ function mirrorFallbackOrder(preferredMirrorId) {
         setComposerText(initialComposer, "");
         existingPrompt = normalizeTurnText(composerText(findComposer() || initialComposer) || "");
       }
-      if ((existingPrompt && existingPrompt !== requestedChatOpensPrompt)
-        || countComposerAttachments() !== 0
-        || chatOpensUploadInProgress()) {
-        throw new AdapterError(
-          "manual_action_required",
-          "ChatOpens 输入区已有其他草稿、附件或正在上传的内容；请人工处理后重试。当前任务未更改、未上传或发送"
-        );
+      const oldFiles = countComposerAttachments();
+      if (oldFiles) {
+        throw new AdapterError("manual_action_required", "ChatOpens 输入区已有 " + oldFiles
+          + " 个附件。请先移除网页旧附件，再运行任务。本次未发送");
+      }
+      if (chatOpensUploadInProgress()) {
+        throw new AdapterError("manual_action_required", "网页上一次上传尚未完成，请等进度消失后再运行。本次未发送");
+      }
+      if (existingPrompt && existingPrompt !== requestedChatOpensPrompt) {
+        if (!input.transfer || !input.images.length || !initialComposer.isConnected || generating()) {
+          throw new AdapterError("manual_action_required", "ChatOpens 输入区有另一段草稿，请先保存并清空原文。本次未发送");
+        }
+        await resolveChatOpensDraft(input, initialComposer);
+        assertExpectedConversation(input.expectedConversationUrl);
+        if (userTurns().length !== previousUserTurnCount || assistantTurns().length !== previousTurnCount
+          || normalizeTurnText(composerText(findComposer()) || "")) {
+          throw new AdapterError("manual_action_required", "处理草稿期间会话发生变化，已停止上传");
+        }
       }
     }
     jsbDiagWrite("content", "submitTask 页面就绪，开始上传图片", jsbDiagSnapshot());
     if (officialGemini) {
       const live = findComposer();
       if (!live || !live.isConnected || normalizeTurnText(composerText(live) || "")
-        || composerIsUploading() || countComposerAttachments() || document.querySelector(stopSelector)) {
+        || composerIsUploading() || countComposerAttachments() || generating()) {
         throw new AdapterError("manual_action_required", "Gemini 输入区非空、正在生成或尚未就绪，请先检查原窗口。未上传或发送");
       }
     }
@@ -2268,19 +2475,59 @@ function mirrorFallbackOrder(preferredMirrorId) {
       if (input.transfer) void chrome.runtime.sendMessage({type:"HJ_TRANSFER_PROGRESS",phase,count,total:input.images.length,
         projectId:input.projectId,taskId:input.taskId,runId:input.runId,ms:Date.now()-uploadStarted}).catch(()=>{});
     };
+    const mirror = geminiMirrorUi || chatOpensWorkUi;
+    const livePage = canInspectChatOpensAttachments();
+    if (mirror && livePage) {
+      const current = findComposer();
+      if (!current?.isConnected || countComposerAttachments() || composerIsUploading()
+          || normalizeTurnText(composerText(current) || "") || generating()) {
+        throw new AdapterError("manual_action_required", "镜像输入区已有草稿、附件或正在生成，未覆盖或提交");
+      }
+    }
     if (input.transfer) {
-      const current=findComposer();
-      if (!current?.isConnected || countComposerAttachments() || composerIsUploading() || document.querySelector(stopSelector)
-        || normalizeTurnText(composerText(current)||""))
+      const current = findComposer();
+      const draft = normalizeTurnText(composerText(current) || "");
+      if (!current?.isConnected || countComposerAttachments() || composerIsUploading() || generating()
+        || (draft && (!chatOpensChatUi || draft !== requestedChatOpensPrompt)))
         throw new AdapterError("manual_action_required","页面正在处理其他内容或已有草稿，未上传附件");
+      // ChatOpens may restore this exact task's text. Keep it, upload the missing
+      // references, then skip the duplicate text write below.
+      uploadLedger.expectedDraft = draft;
+      if (chatOpensChatUi) {
+        uploadLedger.checkPage = () => {
+          assertExpectedConversation(input.expectedConversationUrl);
+          const live = findComposer();
+          if (!live?.isConnected || generating() || userTurns().length !== previousUserTurnCount
+            || normalizeTurnText(composerText(live) || "") !== draft || uploadLedger.cancelled?.()) {
+            throw new AdapterError("manual_action_required","上传期间网页、提问或草稿发生变化，已暂停发送");
+          }
+          return live;
+        };
+      }
       uploadLedger.strict=true;
       uploadLedger.cancelled=()=>activeDeliveries.get(input.projectId+":"+input.taskId)?.cancelled;
       uploadLedger.progress=count=>step("upload",count);
     }
+    if (mirror && livePage) uploadLedger.strict = true;
+    if (livePage && CURRENT_PROVIDER === "chatopens" && generating()) {
+      throw new AdapterError("manual_action_required", "原会话仍在生成，未上传或发送");
+    }
+    if (livePage) uploadLedger.cancelled = () => activeDeliveries.get(input.projectId+":"+input.taskId)?.cancelled;
+    if (uploadLedger.cancelled?.()) throw new AdapterError("cancelled", "任务已取消");
     await uploadImages(page.fileInput, input.images, uploadLedger, input.uiAdapterProfile);
+    if (uploadLedger.cancelled?.()) throw new AdapterError("cancelled", "任务已取消");
+    if (mirror && livePage) {
+      await waitUntil(() => chatOpensTaskAttachmentsReady(input.images.length, uploadLedger), 30000,
+        new AdapterError("upload_failed", "镜像附件数量或上传状态未能确认，未发送"), "镜像参考图核对");
+      if (normalizeTurnText(composerText(findComposer()) || "")) {
+        throw new AdapterError("manual_action_required", "上传期间网页草稿变化，未覆盖或发送");
+      }
+    }
+    uploadLedger.checkPage?.();
     if (input.transfer && input.images.length) {
       await waitUntil(()=>countComposerAttachments()===input.images.length && !composerIsUploading(),30000,
         new AdapterError("manual_action_required","未能逐项确认所有参考图，已停止发送"),"核实参考图");
+      uploadLedger.checkPage?.();
       step("upload",input.images.length);
     }
     // 参考图上传完成后再做图片基线，避免把用户上传的参考图当成 AI 生成结果。
@@ -2339,20 +2586,17 @@ function mirrorFallbackOrder(preferredMirrorId) {
         if (officialGemini) {
           const live = findComposer();
           return hasEnabledButton && live?.isConnected && !composerIsUploading()
-            && !document.querySelector(stopSelector)
+            && !generating()
             && normalizeTurnText(composerText(live) || "") === normalizeTurnText(input.prompt || "")
             && countComposerAttachments() === input.images.length;
         }
         const currentComposer = geminiMirrorUi || chatOpensWorkUi || chatOpensChatUi ? findComposer() || composer : page.composer;
         const hasContent = Boolean(normalizeTurnText(composerText(currentComposer))) || countComposerAttachments() > 0;
-        const hasAllWorkReferences = !chatOpensWorkUi || countComposerAttachments() >= input.images.length;
+        const mirrorReady = !mirror || !livePage || chatOpensTaskAttachmentsReady(input.images.length, uploadLedger);
         const requiresEnabledSend = globalThis.__jsbChatOpensPolicy?.requiresEnabledSend(CURRENT_PROVIDER) ?? false;
         const sendAllowedByExistingPolicy = requiresEnabledSend ? hasEnabledButton : hasEnabledButton || hasContent;
-        if (geminiMirrorUi) return hasEnabledButton
+        if (mirror) return hasEnabledButton && mirrorReady
           && normalizeTurnText(composerText(currentComposer)) === normalizeTurnText(input.prompt);
-        if (chatOpensWorkUi) return hasEnabledButton
-          && normalizeTurnText(composerText(currentComposer)) === normalizeTurnText(input.prompt)
-          && hasAllWorkReferences;
         if (chatOpensChatUi) return sendAllowedByExistingPolicy
           && normalizeTurnText(composerText(currentComposer) || "") === requestedChatOpensPrompt
           && chatOpensTaskAttachmentsReady(input.images.length, uploadLedger);
@@ -2376,16 +2620,28 @@ function mirrorFallbackOrder(preferredMirrorId) {
         );
       }
     }
-    if ((officialGemini || chatOpensChatUi) && typeof setTimeout === "function") {
+    if ((officialGemini || chatOpensChatUi || mirror) && typeof setTimeout === "function") {
       await new Promise((resolve) => setTimeout(resolve, 350));
     }
     if (officialGemini && (countComposerAttachments() !== input.images.length || userTurns().length !== previousUserTurnCount)) {
       throw new AdapterError("manual_action_required", "Gemini 附件或提问轮次已经变化，已停止发送");
     }
+    if (livePage && CURRENT_PROVIDER === "chatopens") {
+      assertExpectedConversation(input.expectedConversationUrl);
+      const live = findComposer();
+      const send = findSendButton();
+      if (!live?.isConnected || !send || send.disabled || send.getAttribute("aria-disabled") === "true"
+        || normalizeTurnText(composerText(live) || "") !== normalizeTurnText(input.prompt || "")
+        || !chatOpensTaskAttachmentsReady(input.images.length, uploadLedger)
+        || userTurns().length !== previousUserTurnCount || generating()
+        || uploadLedger.cancelled?.()) {
+        throw new AdapterError("manual_action_required", "发送前网页状态、提示词或附件已变化，已停止发送，请核对原网页");
+      }
+    }
     if (input.transfer) {
       const live=findComposer();
       if (!live?.isConnected || normalizeTurnText(composerText(live)||"")!==normalizeTurnText(input.prompt||"")
-        || countComposerAttachments()!==input.images.length || composerIsUploading() || document.querySelector(stopSelector)
+        || countComposerAttachments()!==input.images.length || composerIsUploading() || generating()
         || userTurns().length!==previousUserTurnCount || activeDeliveries.get(input.projectId+":"+input.taskId)?.cancelled)
         throw new AdapterError("manual_action_required","发送前正文、轮次、附件或任务已变化，已停止发送");
     }
@@ -2536,7 +2792,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
       const page = await waitForReadyPage(expectedConversationUrl, 45000);
       composer = page.composer || findComposer();
       if (!composer) throw new AdapterError("prompt_enhance_page_unready", "没有找到 ChatOpens 输入框");
-      if (document.querySelector(stopSelector)) {
+      if ((typeof visibleStopButton === "function" ? visibleStopButton() : document.querySelector(stopSelector))) {
         throw new AdapterError("prompt_enhance_busy", "ChatOpens 网页正在生成，请等待完成后再增强");
       }
       const existingDraft = normalizeTurnText(composerText(composer));
@@ -2712,10 +2968,11 @@ function mirrorFallbackOrder(preferredMirrorId) {
   }
 
   // src/chatopens/contentScript.ts
-  async function report(message) {
+  async function report(message, signal) {
     let lastError;
     const attempts = message.type === "TASK_RESULT" ? 6 : 3;
     for (let attempt = 0; attempt < attempts; attempt++) {
+      if (signal?.aborted) throw new AdapterError("cancelled", "任务已取消");
       const attemptStartedAt = Date.now();
       let outcome = "error";
       let errorName;
@@ -2827,7 +3084,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
         }
       }
       const acknowledgmentStartedAt = Date.now();
-      await report(state.payload);
+      if (state.cancelled) return;
+      await report(state.payload, state.signal);
       const acknowledgedAt = Date.now();
       const captureTiming = state.result?.captureTiming;
       const settledToBackgroundAckMs = Number.isFinite(captureTiming?.settledAtMs)
@@ -2846,9 +3104,13 @@ function mirrorFallbackOrder(preferredMirrorId) {
         settledToBackgroundAckMs,
         acknowledgmentDurationMs: Math.max(0, acknowledgedAt - acknowledgmentStartedAt)
       });
-      state.panel?.remove(); activeDeliveries.delete(key);
+      state.pending = false;
+      state.panel?.remove();
+      if (activeDeliveries.get(key) === state) activeDeliveries.delete(key);
       jsbDiagWrite("content", "结果已收到后台持久化确认", { deliveryId: state.message.deliveryId, imageCount: state.payload.images.length });
     } catch (error) {
+      if (state.cancelled) return;
+      state.pending = true;
       showDeliveryRetry(key, state, error);
       jsbDiagWrite("content", "结果待回传（保留图片，不重新生图）", {
         deliveryId: state.message.deliveryId,
@@ -2860,6 +3122,7 @@ function mirrorFallbackOrder(preferredMirrorId) {
       scheduleDeliveryAutoRetry(key, state);
     } finally {
       state.busy = false;
+      if (state.cancelled && activeDeliveries.get(key) === state) activeDeliveries.delete(key);
       if (state.button) { state.button.disabled = false; state.button.textContent = "重试图片回传"; }
     }
   }
@@ -2872,6 +3135,8 @@ function mirrorFallbackOrder(preferredMirrorId) {
     // 并且一直保留在 Map 中直到流水线真正退出。
     const controller = new AbortController();
     const state = { message, cache: new Map(), busy: false, conversationUrl: location.href, cancelled: false, signal: controller.signal };
+    state.controller = controller;
+    state.cache.signal = controller.signal;
     if (message.runId) state.cache.transferRun=message.runId;
     activeDeliveries.set(key, state);
     try {
@@ -2881,14 +3146,13 @@ function mirrorFallbackOrder(preferredMirrorId) {
       await deliverCapturedResult(key, state);
     } catch (error) {
       if (state.cancelled || controller.signal.aborted) return;
-      activeDeliveries.delete(key);
       const reason = error instanceof AdapterError ? error.reason : "network_error";
       jsbDiagWrite("content", "结果监听失败", { reason, error: error.message });
       try { await report({ type: "TASK_ERROR", ...message, reason,
         detail: error.message || "网页结果监听失败", conversationUrl: location.href }); } catch {}
     } finally {
-      // 流水线真正退出后才从 Map 摘除，避免取消与重试并发时启动第二条流水线。
-      if (activeDeliveries.get(key) === state) activeDeliveries.delete(key);
+      // 待确认时仍保留原始结果和回传编号，供取消、定时重试和队列回收共同使用。
+      if ((!state.pending || state.cancelled) && activeDeliveries.get(key) === state) activeDeliveries.delete(key);
     }
   }
   var contentScriptScope = globalThis;
@@ -2916,17 +3180,18 @@ function mirrorFallbackOrder(preferredMirrorId) {
       }
       if (raw && raw.type === "CANCEL_TASK_GENERATION") {
         const key = `${raw.projectId || ""}:${raw.taskId || ""}`;
-        const stop = document.querySelector(stopSelector);
+        const delivery = activeDeliveries.get(key);
         let stopped = false;
-        if (stop && typeof stop.click === "function") {
-          try { stop.click(); stopped = true; } catch (error) { jsbDiagWrite("content", "点击停止生成失败", { error: String(error) }); }
-        }
-        const delivery = activeDeliveries?.get?.(key);
-        if (delivery) {
-          // [FIX] 不再立刻从 Map 删除：由流水线在 finally 中按身份摘除，
-          // 保证取消与 runResultPipeline 并行时不会重复启动第二条流水线。
+        if (delivery && (!raw.runId || raw.runId === delivery.message.runId)) {
           delivery.cancelled = true;
+          delivery.controller?.abort();
+          if (delivery.autoRetryTimer) clearTimeout(delivery.autoRetryTimer);
           delivery.panel?.remove?.();
+          if (delivery.pending && !delivery.busy) activeDeliveries.delete(key);
+          const stop = !delivery.result && visibleStopButton();
+          if (stop && typeof stop.click === "function") {
+            try { stop.click(); stopped = true; } catch (error) { jsbDiagWrite("content", "点击停止生成失败", { error: String(error) }); }
+          }
         }
         sendResponse({ accepted: true, stopped });
         return false;
@@ -2968,7 +3233,13 @@ function mirrorFallbackOrder(preferredMirrorId) {
           return false;
         }
         const key = `${message.projectId}:${message.taskId}`;
-        if (activeDeliveries.has(key)) {
+        const prior = activeDeliveries.get(key);
+        if (prior) {
+          if (prior.cancelled || prior.message.runId !== message.runId || prior.message.deliveryId !== message.deliveryId) {
+            sendResponse({ accepted: false, reason: "result_capture_failed" });
+            return false;
+          }
+          if (prior.pending && !prior.busy) void deliverCapturedResult(key, prior);
           sendResponse({ accepted: true, duplicate: true, runId: message.runId, deliveryId: message.deliveryId });
           return false;
         }
@@ -3003,6 +3274,11 @@ function mirrorFallbackOrder(preferredMirrorId) {
           sendResponse({ accepted: false, reason: "page_not_ready" });
           return false;
         }
+      }
+      const existing = activeDeliveries.get(message.projectId + ":" + message.taskId);
+      if (existing && (existing.cancelled || existing.message.runId !== message.runId)) {
+        sendResponse({ accepted: false, reason: "manual_action_required" });
+        return false;
       }
       if (message.runId && globalThis.__jsbRunGatePolicy && !globalThis.__jsbRunGatePolicy.accept(message.projectId, message.taskId, message.runId)) {
         sendResponse({ accepted: true, duplicate: true, runId: message.runId });

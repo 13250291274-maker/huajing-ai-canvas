@@ -372,6 +372,121 @@
     return rects;
   }
 
+  // 每格保留独立的原图归属区域 rect，上传的是更大的 crop。边缘向内平移，
+  // 保证模型收到相同尺寸、相同比例的切片，避免边角格出现额外留白。
+  function overlapCrop(rect, width, height, rows, cols, padding) {
+    function axis(start, size, total, count) {
+      const cell = Math.floor(total / count);
+      const length = Math.min(total, cell + total % count + 2 * padding);
+      const origin = Math.max(0, Math.min(total - length, start - Math.floor((length - size) / 2)));
+      return [origin, length];
+    }
+    const [x, w] = axis(rect.x, rect.width, width, cols);
+    const [y, h] = axis(rect.y, rect.height, height, rows);
+    return { x, y, width: w, height: h };
+  }
+
+  function overlapPadding(width, height, rows, cols) {
+    if (rows * cols <= 1) return 0;
+    const step = Math.min(cols > 1 ? width / cols : Infinity, rows > 1 ? height / rows : Infinity);
+    return Math.min(32, Math.floor(step / 12));
+  }
+
+  function buildOverlapLayout(tiles, batch, { allowMinorResize = false } = {}) {
+    const { sourceWidth: w, sourceHeight: h, rows, cols, padding } = batch;
+    if (!normalizeRefinementGrid(rows, cols) || tiles.length !== rows * cols
+        || !Number.isInteger(padding) || padding < 1 || padding > overlapPadding(w, h, rows, cols)) {
+      return stitchFailure("invalid_source_grid", "重叠切片数量或边距无效");
+    }
+    const ordered = [...tiles].sort((a,b) => a.row - b.row || a.column - b.column);
+    const rects = buildSliceRects(w, h, rows, cols);
+    const crops = rects.map(rect => overlapCrop(rect, w, h, rows, cols, padding));
+    const ratios = [];
+    for (const [i,tile] of ordered.entries()) {
+      const rect = rects[i], crop = crops[i];
+      if (tile.row !== rect.row || tile.column !== rect.column
+          || ["x","y","width","height"].some(k => tile.rect?.[k] !== rect[k])
+          || !positiveSafeInteger(tile.resultWidth) || !positiveSafeInteger(tile.resultHeight)) {
+        return stitchFailure("invalid_source_grid", "切片位置或回图尺寸无效");
+      }
+      ratios.push(tile.resultWidth / crop.width, tile.resultHeight / crop.height);
+    }
+    // Use both axes of every tile so a single rounded corner cannot set the entire scale.
+    ratios.sort((a,b) => a-b);
+    const scale = (ratios[ordered.length - 1] + ratios[ordered.length]) / 2;
+    const px = value => Math.round(value * scale);
+    const width = px(w), height = px(h);
+    const resizeAdjustments = [], places = [];
+    for (const [i,tile] of ordered.entries()) {
+      const { row, column, resultWidth, resultHeight } = tile;
+      const rect = rects[i], crop = crops[i];
+      const targetWidth = px(crop.width), targetHeight = px(crop.height);
+      const delta = Math.max(Math.abs(resultWidth - targetWidth), Math.abs(resultHeight - targetHeight));
+      if (delta > 4 || !targetWidth || !targetHeight) {
+        return stitchFailure("incompatible_scale", stitchPosition(row,column) + "的回图比例不匹配，请检查该格是否被裁切或补边", row, column);
+      }
+      if (delta) resizeAdjustments.push({ row,column,resultWidth,resultHeight,targetWidth,targetHeight });
+      const x = px(Math.max(0, rect.x - padding)), y = px(Math.max(0, rect.y - padding));
+      const right = px(Math.min(w, rect.x + rect.width + padding));
+      const bottom = px(Math.min(h, rect.y + rect.height + padding));
+      if (right <= x || bottom <= y) return stitchFailure("unaligned_layout", "合成尺寸过小");
+      // Shared boundaries are rounded only once in global coordinates.
+      places.push({ row, column, x, y, width: right-x, height: bottom-y, crop,
+        leftBand: column ? px(rect.x + padding) - x : 0,
+        topBand: row ? px(rect.y + padding) - y : 0,
+        rightBand: column + 1 < cols ? right - px(rect.x + rect.width - padding) : 0 });
+    }
+    if (resizeAdjustments.length && !allowMinorResize) {
+      return { ...stitchFailure("minor_resize_confirmation_required", "重叠回图尺寸存在轻微偏差"), resizeAdjustments };
+    }
+    return { ok:true, width,height,scale,tiles:places };
+  }
+
+  // Row-major blending. Only read the two thin strips that already have neighbours.
+  // At four-way intersections normalize by the weights already drawn, including alpha.
+  function blendOverlapStrip(previous, current, place, offsetY) {
+    const ramp = t => t * t * (3 - 2 * t);
+    const { leftBand, rightBand, topBand, width } = place;
+    const a = previous.data, b = current.data;
+    for (let y = 0; y < current.height; y++) {
+      const fy = y + offsetY < topBand ? ramp((y + offsetY + 0.5) / topBand) : 1;
+      for (let x = 0; x < current.width; x++) {
+        const fx = x < leftBand ? ramp((x + 0.5) / leftBand)
+          : x >= width - rightBand ? ramp((width - x - 0.5) / rightBand) : 1;
+        const weight = fx * fy;
+        const prior = (1 - fy) + (x < leftBand ? fy * (1 - fx) : 0);
+        const i = 4 * (y * current.width + x);
+        const wa = prior * a[i + 3], wb = weight * b[i + 3];
+        for (let k = i; k < i + 3; k++) b[k] = wa + wb ? (a[k]*wa + b[k]*wb)/(wa+wb) : 0;
+        b[i+3] = (wa + wb)/(prior + weight);
+      }
+    }
+  }
+
+  function drawOverlapTile(ctx, image, place, scale) {
+    const { x,y,width,height,crop,leftBand,topBand } = place;
+    const top = topBand && ctx.getImageData(x,y,width,topBand);
+    const left = leftBand && height > topBand && ctx.getImageData(x,y+topBand,leftBand,height-topBand);
+    ctx.save();
+    try {
+      ctx.beginPath();
+      ctx.rect(x,y,width,height);
+      ctx.clip();
+      ctx.clearRect(x,y,width,height);
+      const dx = Math.round(crop.x * scale), dy = Math.round(crop.y * scale);
+      ctx.drawImage(image, dx, dy, Math.round((crop.x + crop.width) * scale) - dx,
+        Math.round((crop.y + crop.height) * scale) - dy);
+    } finally { ctx.restore(); }
+    function blend(strip, dy) {
+      if (!strip) return;
+      const pixels = ctx.getImageData(x,y+dy,strip.width,strip.height);
+      blendOverlapStrip(strip,pixels,place,dy);
+      ctx.putImageData(pixels,x,y+dy);
+    }
+    blend(top,0);
+    blend(left,topBand);
+  }
+
   function resolveOutputMime(mime) {
     const normalized = String(mime ?? "").trim().toLowerCase().split(";", 1)[0];
     return OUTPUT_MIMES.has(normalized) ? normalized : "image/png";
@@ -417,6 +532,7 @@
     planManualCompose,
     buildRefinementPrompt,
     buildStitchLayout,
+    overlapPadding, overlapCrop, buildOverlapLayout, blendOverlapStrip, drawOverlapTile,
     buildSliceRects,
     resolveOutputMime,
     resolveOutputExtension,

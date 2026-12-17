@@ -65,7 +65,12 @@
 
     if (seenCells.size !== rows * cols) throw new Error("切片网格位置不完整");
     const sourceTitle = String(input.sourceTitle || "原图").trim().slice(0, 160) || "原图";
-    return { id, projectId, sourceNodeId, sourceTitle, sourceWidth, sourceHeight, rows, cols, tiles };
+    const padding = input.padding ?? 0;
+    if (!Number.isInteger(padding) || padding < 0 || padding > 32
+      || (padding && (rows * cols < 2 || (cols > 1 && padding * 12 * cols > sourceWidth)
+        || (rows > 1 && padding * 12 * rows > sourceHeight)))) throw new RangeError("切片重叠边距无效");
+    return { id, projectId, sourceNodeId, sourceTitle, sourceWidth, sourceHeight, rows, cols, tiles,
+      ...(padding ? { padding } : {}) };
   }
 
   function listBatches(project) {

@@ -68,6 +68,7 @@ function extractFunction(source, marker) {
 function createRuntime(options = {}) {
   const state = {
     composer: {
+      isConnected: true,
       textContent: options.initialDraft || "",
       innerText: options.initialDraft || ""
     },
@@ -99,6 +100,9 @@ function createRuntime(options = {}) {
     normalizeTurnText: (text) => text.replace(/\s+/g, " ").trim(),
     location: { href: "https://chatopens.ai/chat/1" },
     document: { querySelector: () => null },
+    stopSelector: "stop",
+    activeDeliveries: new Map(),
+    chrome: {runtime: {sendMessage: async () => ({accepted:true})}},
     deliveryPolicy: { expectsImage: () => false, sourceKey: (value) => value },
     jsbDiagWrite: () => {},
     jsbDiagSnapshot: () => ({}),
@@ -108,6 +112,7 @@ function createRuntime(options = {}) {
     turnIdentity: () => "turn-id",
     conversationTurnCount: () => 0,
     assertExpectedConversation: () => {},
+    ensureChatOpensWorkMode: async () => {},
     createUploadDeliveryLedger: () => ({ deliveredCount: () => state.delivered }),
     uploadImages: async (_fileInput, images, ledger) => {
       state.uploadCalls += 1;
@@ -143,7 +148,7 @@ function createRuntime(options = {}) {
     report: async (payload) => { state.events.push(payload.type); },
     createCompletionConversationCheck: () => () => true,
     waitForCompletion: async () => ({ images: [] }),
-    setTimeout,
+    setTimeout: (cb,ms) => { options.beforeClick?.(state); cb(); },
     Date
   });
 
@@ -225,4 +230,46 @@ test("ordinary ChatOpens sends four completed attachments once before reporting 
   assert.equal(state.delivered, 4);
   assert.equal(state.sends, 1);
   assert.ok(state.events.indexOf("send-confirmed") < state.events.indexOf("TASK_MONITOR_STARTED"));
+});
+
+for (const profile of ['chatopens','geminiMirror','chatopensWork']) {
+  test(profile + ' stops when a late attachment appears during the settle interval',async()=>{
+    const {submitTask,state} = createRuntime({beforeClick: s=>s.attachments++});
+    await assert.rejects(submitTask({...task([{}]),uiAdapterProfile:profile}), {code:'manual_action_required'});
+    assert.equal(state.sends,0);
+  });
+  test(profile + ' stops on draft replacement immediately before send',async()=>{
+    const {submitTask,state} = createRuntime({beforeClick: s=>s.composer.textContent='new draft'});
+    await assert.rejects(submitTask({...task([{}]),uiAdapterProfile:profile}), {code:'manual_action_required'});
+    assert.equal(state.sends,0);
+    assert.equal(state.composer.textContent,'new draft');
+  });
+  test(profile + ' accepts a complete batch once', async()=>{
+    const {submitTask,state}=createRuntime();
+    await submitTask({...task([{},{}]),uiAdapterProfile:profile});
+    assert.equal(state.sends,1);
+  });
+}
+
+test("strict transfer accepts restored text matching this task without writing it twice", async () => {
+  const input = {...task([{}, {}, {}]), projectId:"project", transfer:true};
+  const {submitTask,state}=createRuntime({initialDraft:input.prompt});
+  await submitTask(input);
+  assert.equal(state.promptWrites,0);
+  assert.equal(state.delivered,3);
+  assert.equal(state.sends,1);
+});
+
+test("strict transfer refuses old files even with a matching prompt", async () => {
+  const input = {...task([{}, {}, {}]), projectId:"project", transfer:true};
+  const {submitTask,state}=createRuntime({initialDraft:input.prompt,initialAttachments:1});
+  await assert.rejects(submitTask(input), {code:"manual_action_required"});
+  assert.equal(state.uploadCalls,0);
+  assert.equal(state.sends,0);
+});
+
+test("strict transfer does not send a prompt after losing a reference", async () => {
+  const {submitTask,state}=createRuntime({beforeClick: current=>current.attachments--});
+  await assert.rejects(submitTask({...task([{}, {}, {}]),projectId:"project", transfer:true}),{code:"manual_action_required"});
+  assert.equal(state.sends,0);
 });

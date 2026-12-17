@@ -15,7 +15,7 @@ const resultDiagnosticHelpersSource = helperStart >= 0 && helperEnd > helperStar
   ? contentSource.slice(helperStart, helperEnd)
   : '';
 const imageUrlToBase64Source = contentSource.match(/  async function imageUrlToBase64\(url, projectId, taskId[\s\S]*?\n  \}/)?.[0];
-const reportSource = contentSource.match(/  async function report\(message\) \{[\s\S]*?\n  \}/)?.[0];
+const reportSource = contentSource.match(/  async function report\(message, signal\) \{[\s\S]*?\n  \}/)?.[0];
 assert.ok(imageUrlToBase64Source, 'content script must define imageUrlToBase64');
 assert.ok(resultDiagnosticHelpersSource, 'content script must define safe result diagnostic metadata helpers');
 assert.ok(reportSource, 'content script must define report');

@@ -152,7 +152,7 @@ test("sliceReview-only handlers, policies, and modal styles are removed", () => 
 
 test("AI refinement runs the existing crop, per-tile task, and stitch path directly", () => {
   const runStart = source.indexOf("    ui.run.onclick = async () => {");
-  const cropStart = source.indexOf("        const rendered = await renderSlices(plan.current, plan.grid.rows, plan.grid.cols, signal);", runStart);
+  const cropStart = source.indexOf("        const rendered = await renderSlices(plan.current, plan.grid.rows, plan.grid.cols, signal, plan.overlap);", runStart);
   const nodesStart = source.indexOf("          const sliceNodeIds = await insertFilesAsNodes(plan.current, rendered.files, signal, refinementLayout, false);", cropStart);
   const taskStart = source.indexOf("          const taskCount = await createRefinementBatch(plan.current, rendered, sliceNodeIds, operation, plan.refinementPromptOptions, refinementLayout);", nodesStart);
   assert.ok(runStart >= 0 && cropStart > runStart && nodesStart > cropStart && taskStart > nodesStart);

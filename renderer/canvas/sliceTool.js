@@ -200,7 +200,7 @@
     return Promise.race([operation, timeout]).finally(() => global.clearTimeout(timer));
   }
 
-  async function renderSlices(source, rows, cols, signal) {
+  async function renderSlices(source, rows, cols, signal, overlap = false) {
     throwIfAborted(signal);
     const policy = global.__jsbSlicePolicy;
     if (!policy?.buildSliceRects || !policy?.buildSliceFileNames) throw new Error("切片策略不可用");
@@ -213,7 +213,8 @@
       const width = Math.round(Number(decoded.width) || Number(decoded.naturalWidth) || 0);
       const height = Math.round(Number(decoded.height) || Number(decoded.naturalHeight) || 0);
       const rects = policy.buildSliceRects(width, height, rows, cols);
-      const mimeType = policy.resolveOutputMime(blob.type || source.image?.type || "image/png");
+      const padding = overlap ? policy.overlapPadding(width, height, rows, cols) : 0;
+      const mimeType = padding ? "image/png" : policy.resolveOutputMime(blob.type || source.image?.type || "image/png");
       const names = policy.buildSliceFileNames(source.title, rects, mimeType);
       const canvas = global.document.createElement("canvas");
       const context = canvas.getContext("2d");
@@ -222,10 +223,10 @@
       for (let index = 0; index < rects.length; index += 1) {
         throwIfAborted(signal);
         const rect = rects[index];
-        canvas.width = rect.width;
-        canvas.height = rect.height;
-        context.clearRect(0, 0, rect.width, rect.height);
-        context.drawImage(decoded, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height);
+        const crop = padding ? policy.overlapCrop(rect, width, height, rows, cols, padding) : rect;
+        canvas.width = crop.width;
+        canvas.height = crop.height;
+        context.drawImage(decoded, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height);
         const piece = await canvasBlob(canvas, mimeType);
         throwIfAborted(signal);
         files.push({
@@ -237,7 +238,8 @@
         });
       }
       throwIfAborted(signal);
-      return { files, width, height, mimeType };
+      canvas.width = canvas.height = 0;
+      return { files, width, height, mimeType, padding };
     } finally {
       decoded?.close?.();
     }
@@ -744,7 +746,7 @@
         ? `${detail}已完成 ${completed}/${total} 格，仍有 ${resolution.pending.length} 格未完成；暂不合成。`
         : detail;
     }
-    if (resolution.failed.length) return `AI 精修尚未全部成功：已完成 ${completed}/${total} 格，${resolution.failed.length} 格失败或需人工处理；暂不合成。`;
+    if (resolution.failed.length) return `AI 精修尚未全部成功：已完成 ${completed}/${total} 格，${resolution.failed.length} 格失败或需人工处理；暂不合成。请检查${resolution.failed.map(tileLocation).join("、")}对应任务卡，成功格已保留。`;
     if (resolution.pending.length) return `AI 精修处理中：已完成 ${completed}/${total} 格，${resolution.pending.length} 格仍在等待或运行；暂不合成。`;
     if (resolution.stale.length) return `候选结果已变化，请重新检查选择；暂不合成。`;
     if (resolution.ambiguous.length || (resolution.requiresConfirmation && !confirmed)) {
@@ -756,7 +758,7 @@
   }
 
   function isBatchStitchAllowed(state) {
-    return Boolean(state && !state.cancelled && !state.stitching && !state.finalizing && !state.blocked && !state.saveOutcomeUnknown && !state.completed);
+    return Boolean(state && !state.cancelled && !state.stitching && !state.manualStitching && !state.finalizing && !state.blocked && !state.saveOutcomeUnknown && !state.completed);
   }
 
   function createBatchState(batch) {
@@ -932,8 +934,15 @@
     }
     const confirmed = state.confirmSelection === true;
     state.confirmSelection = false;
-    const decodedTiles = [];
     const decodedByPosition = new Map();
+    const deferred = new Map();
+    let retainedPixels = 0;
+    let canvas;
+    const decodeBounded = blob => withBoundedTimeout(
+      decodeTileImage(blob), BATCH_TILE_DECODE_TIMEOUT_MS,
+      "图片解码超时（60 秒），请更新该格结果后点击“重新读取批次结果”重试",
+      late => late?.image?.close?.()
+    );
     let enteredFinalizing = false;
     try {
       const policy = global.__jsbSlicePolicy;
@@ -992,15 +1001,9 @@
         const { tile, snapshot, candidate } = resolved;
         reportBatchStatus(state, `正在解码${tileLocation(tile)}精修结果（${index + 1}/${resolution.chosen.length}）…`);
         const blob = blobFromBase64(candidate.base64, candidate.mimeType);
-        state.images.set(tile.taskId, { blob });
         let decoded;
         try {
-          decoded = await withBoundedTimeout(
-            decodeTileImage(blob),
-            BATCH_TILE_DECODE_TIMEOUT_MS,
-            "图片解码超时（60 秒），请更新该格结果后点击“重新读取批次结果”重试",
-            (lateResult) => lateResult?.image?.close?.()
-          );
+          decoded = await decodeBounded(blob);
           if (state.cancelled) { decoded.image.close?.(); return; }
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
@@ -1010,8 +1013,17 @@
           decoded.image.close?.();
           throw new Error(`${tileLocation(tile)}结果图片尺寸无效，无法合成`);
         }
-        decodedTiles.push(decoded.image);
-        decodedByPosition.set(`${tile.row},${tile.column}`, decoded.image);
+        const position = `${tile.row},${tile.column}`;
+        const pixels = decoded.width * decoded.height;
+        // Keep a small decoded cache. For large batches retain compressed blobs and
+        // decode overflow tiles one at a time once the layout has been verified.
+        if (retainedPixels + pixels <= 8 * 1024 * 1024) {
+          decodedByPosition.set(position, decoded.image);
+          retainedPixels += pixels;
+        } else {
+          decoded.image.close?.();
+          deferred.set(position, blob);
+        }
         tiles.push({ ...tile, resultWidth: decoded.width, resultHeight: decoded.height });
         if (Array.isArray(snapshot.images) && snapshot.images.length === 1 && snapshot.assetId) {
           taskResultIdentities.push({
@@ -1029,7 +1041,9 @@
           });
         }
       }
-      let layout = policy.buildStitchLayout(tiles);
+      const planLayout = options => state.batch.padding
+        ? policy.buildOverlapLayout(tiles, state.batch, options) : policy.buildStitchLayout(tiles, options);
+      let layout = planLayout();
       if (layout.code === "minor_resize_confirmation_required") {
         const adjustmentSummary = layout.resizeAdjustments.map((adjustment) =>
           `${tileLocation(adjustment)}：${adjustment.resultWidth}×${adjustment.resultHeight} → ${adjustment.targetWidth}×${adjustment.targetHeight}`
@@ -1045,7 +1059,7 @@
             : "当前环境无法显示尺寸调整确认；未执行合成，原始切片和结果均已保留。");
           return;
         }
-        layout = policy.buildStitchLayout(tiles, { allowMinorResize: true });
+        layout = planLayout({ allowMinorResize: true });
       }
       if (!layout.ok) {
         state.blocked = true;
@@ -1056,18 +1070,33 @@
         toast(reason, "error");
         return;
       }
-      const canvas = global.document.createElement("canvas");
+      if (layout.width > 32767 || layout.height > 32767 || layout.width * layout.height > 100000000) {
+        throw new Error(`合成尺寸 ${layout.width} × ${layout.height} 过大，请降低回图分辨率后重试。已保留各格结果`);
+      }
+      canvas = global.document.createElement("canvas");
       canvas.width = layout.width;
       canvas.height = layout.height;
-      const context = canvas.getContext("2d");
+      const context = canvas.getContext("2d", state.batch.padding ? { willReadFrequently: true } : undefined);
       if (!context) throw new Error("当前浏览器不支持 Canvas 拼接");
+      context.imageSmoothingQuality = "high";
       if (manual) context.clearRect(0, 0, layout.width, layout.height);
       for (let index = 0; index < layout.tiles.length; index += 1) {
+        if (state.cancelled) return;
         const place = layout.tiles[index];
-        const image = decodedByPosition.get(`${place.row},${place.column}`);
+        const key = `${place.row},${place.column}`;
+        let image = decodedByPosition.get(key);
+        if (!image && deferred.has(key)) image = (await decodeBounded(deferred.get(key))).image;
         if (!image) throw new Error(`${tileLocation(place)}缺少已解码的精修结果`);
-        reportBatchStatus(state, `正在拼接第 ${index + 1}/${layout.tiles.length} 格精修结果…`);
-        context.drawImage(image, place.x, place.y, place.width, place.height);
+        try {
+          if (state.cancelled) return;
+          reportBatchStatus(state, `正在拼接第 ${index + 1}/${layout.tiles.length} 格精修结果…`);
+          if (state.batch.padding) policy.drawOverlapTile(context, image, place, layout.scale);
+          else context.drawImage(image, place.x, place.y, place.width, place.height);
+        } finally {
+          image.close?.();
+          decodedByPosition.delete(key);
+          deferred.delete(key);
+        }
       }
       reportBatchStatus(state, "正在导出合成 PNG…");
       const blob = await canvasBlob(
@@ -1077,6 +1106,7 @@
         "合成图片导出超时（60 秒），请点击“重新读取批次结果”以重新尝试合成"
       );
       if (state.cancelled) return;
+      canvas = null;
       const filename = `${global.__jsbPolicyUtils?.sanitizeFilename?.(state.batch.sourceTitle || "原图") || "原图"}-AI精修合成-${timestamp()}.png`;
       reportBatchStatus(state, "正在编码最终合成图片数据（Base64）…");
       const imageBase64 = await withBoundedTimeout(
@@ -1084,7 +1114,7 @@
         BATCH_BASE64_TIMEOUT_MS,
         "合成图片 Base64 编码超时（60 秒），请点击“重新读取批次结果”后重试"
       );
-      if (state.cancelled) return;
+      if (state.cancelled || state.completed || state.finalizing || state.saveOutcomeUnknown) return;
       state.finalizingCount = (state.finalizingCount || 0) + 1;
       state.finalizing = true;
       enteredFinalizing = true;
@@ -1121,7 +1151,8 @@
         toast(message, "error");
       }
     } finally {
-      decodedTiles.forEach((image) => image.close?.());
+      decodedByPosition.forEach(image => image.close?.());
+      if (canvas) canvas.width = canvas.height = 0;
       if (manual) state.manualStitching = false;
       else state.stitching = false;
       if (enteredFinalizing) state.finalizingCount = Math.max(0, (state.finalizingCount || 1) - 1);
@@ -1132,11 +1163,16 @@
   }
 
   async function refreshBatchTile(state, tile) {
+    state.readVersions ||= new Map();
+    const token = Symbol();
+    state.readVersions.set(tile.taskId, token);
+    const obsolete = () => state.readVersions.get(tile.taskId) !== token || state.cancelled
+      || state.completed || projectIdFromLocation() !== state.batch.projectId;
     try {
       if (state.cancelled) return;
       if (projectIdFromLocation() !== state.batch.projectId) return;
       const { snapshot, candidates } = await readPersistedTile(state.batch, tile);
-      if (state.cancelled) return;
+      if (obsolete()) return;
       state.tileSnapshots ||= new Map();
       state.tileSnapshots.set(tile.taskId, snapshot);
       state.readErrors?.delete?.(tile.taskId);
@@ -1166,6 +1202,7 @@
         await stitchBatch(state);
       } else if (state.choiceElement) closeBatchCandidateChooser(state, true);
     } catch (error) {
+      if (obsolete()) return;
       const detail = error instanceof Error ? error.message : String(error);
       const message = `${tileLocation(tile)}结果读取或编码失败：${detail}；可点击“重新读取批次结果”重试。`;
       state.readErrors ||= new Map();
@@ -1178,6 +1215,8 @@
 
   async function retryBatchRead(state) {
     if (!state || state.cancelled || state.completed || state.finalizing || state.saveOutcomeUnknown || state.readRetryInProgress) return;
+    if (state.stitching || state.manualStitching) return;
+    state.readVersions?.clear();
     state.readRetryInProgress = true;
     state.readRetryAvailable = false;
     state.blocked = false;
@@ -1281,6 +1320,7 @@
       sourceTitle: source.title,
       sourceWidth: rendered.width,
       sourceHeight: rendered.height,
+      ...(rendered.padding ? { padding: rendered.padding } : {}),
       rows: rendered.files.reduce((max, file) => Math.max(max, file.rect.row + 1), 0),
       cols: rendered.files.reduce((max, file) => Math.max(max, file.rect.column + 1), 0),
       tiles: layout.tiles.map(({ fileIndex }) => {
@@ -1491,7 +1531,12 @@
     customGoal.dataset.jsbSliceCustomGoal = "1";
     customGoalLabel.append(customGoal);
     customGoalLabel.hidden = true;
-    refinementOptions.append(templateLabel, customGoalLabel);
+    const overlapLabel = createElement("label", "jsb-slice-panel__check");
+    const overlap = createElement("input");
+    overlap.type = "checkbox";
+    overlap.dataset.jsbSliceOverlap = "1";
+    overlapLabel.append(overlap, createElement("span", "", "重叠切片，柔化接缝"));
+    refinementOptions.append(templateLabel, customGoalLabel, overlapLabel);
 
     const aiHint = createElement("div", "jsb-slice-panel__hint jsb-slice-panel__ai-hint", "AI 会逐块改图，可能有轻微偏移或接缝差异；完成后请检查。AI 模式会自动保留画布切片节点。");
     aiHint.hidden = true;
@@ -1516,7 +1561,7 @@
 
     panel.append(header, hint, grid, manualAssignments, manualSelectedHint, outputs, refinementOptions, aiHint, status, actions);
     (global.document.body || global.document.documentElement).append(panel);
-    return { panel, hint, rows, columns, zip, zipLabel, nodes, ai, nodesLabel, outputs, manualAssignments, manualSelectedHint, manualSelected, refinementOptions, promptTemplate, customGoalLabel, customGoal, aiHint, status, run, manual, retry, cancel };
+    return { panel, hint, rows, columns, zip, zipLabel, nodes, ai, nodesLabel, outputs, manualAssignments, manualSelectedHint, manualSelected, refinementOptions, overlap, promptTemplate, customGoalLabel, customGoal, aiHint, status, run, manual, retry, cancel };
   }
 
   function activeBatchForCurrentProject() {
@@ -1805,8 +1850,13 @@
         ui.nodesLabel.hidden = ui.ai.checked;
         ui.aiHint.hidden = !ui.ai.checked;
         ui.run.textContent = ui.ai.checked ? "直接开始 AI 精修" : "开始切片";
+        const padding = ui.ai.checked ? policy.overlapPadding(current.width, current.height, grid.rows, grid.cols) : 0;
+        ui.overlap.disabled = !padding;
+        const overlap = !!padding && ui.overlap.checked;
         if (ui.ai.checked) {
-          ui.aiHint.textContent = "直接使用所选精修用途生成逐块提示词并开始任务。AI 会逐块改图，可能有轻微偏移或接缝差异；完成后请检查。";
+          ui.aiHint.textContent = overlap
+            ? `每格带相邻画面，接缝两侧各融合 ${padding} 个原图像素。适合背景和纹理，跨缝小字或线条可能重影。任务数不变。`
+            : "每格单独精修，按网格原位拼接。需要平滑背景时可开启重叠切片，完成后请检查接缝。";
         }
         setCancelButton(false, "取消当前操作");
         const outputSummary = ui.ai.checked
@@ -1819,6 +1869,7 @@
           grid,
           options,
           ai: ui.ai.checked,
+          overlap,
           refinementPromptOptions: ui.ai.checked ? { template: ui.promptTemplate.value, customText: ui.customGoal.value } : null
         };
       } catch (error) {
@@ -1830,7 +1881,7 @@
       }
     };
     [ui.rows, ui.columns, ui.zip, ui.nodes, ui.ai].forEach((element) => element.addEventListener("input", update));
-    [ui.promptTemplate, ui.customGoal].forEach((element) => element.addEventListener("input", update));
+    [ui.promptTemplate, ui.customGoal, ui.overlap].forEach((element) => element.addEventListener("input", update));
     [ui.zip, ui.nodes, ui.ai, ui.promptTemplate].forEach((element) => element.addEventListener("change", update));
     const updateAfterCanvasSelection = (event) => {
       if (!event.target?.closest?.(".react-flow__node, .react-flow__pane")) return;
@@ -1913,7 +1964,7 @@
         if (plan.ai) {
           ui.status.textContent = "正在直接使用所选精修提示词裁切原图并创建逐块任务…";
         }
-        const rendered = await renderSlices(plan.current, plan.grid.rows, plan.grid.cols, signal);
+        const rendered = await renderSlices(plan.current, plan.grid.rows, plan.grid.cols, signal, plan.overlap);
         throwIfAborted(signal);
         const refinementLayout = plan.ai
           ? planSliceLayoutForSource(plan.current, rendered.files, true, rendered.width, rendered.height)

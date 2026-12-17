@@ -7281,7 +7281,7 @@ async function applyTaskMessage(project, message, saveAsset) {
 }
 
 // src/shared/protocol.ts
-var CHATOPENS_ADAPTER_VERSION = 13;
+var CHATOPENS_ADAPTER_VERSION = 15;
 var taskTypes = /* @__PURE__ */ new Set([
   "RUN_TASK",
   "RUN_ASPECT_VARIANTS",

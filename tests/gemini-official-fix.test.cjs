@@ -84,7 +84,7 @@ test('镜像和其他平台不受 Gemini 设置影响', () => {
 });
 const ready = section(page, '        if (officialGemini) {\n          const live = findComposer();', '        const currentComposer = geminiMirrorUi');
 function canSend(override = {}) {
-  return run(ready, {
+  return run('const generating = () => document.querySelector(stopSelector);\n' + ready, {
     officialGemini:true, stopSelector:'stop', findComposer:()=>({isConnected:true}),
     composerIsUploading:()=>false, hasEnabledButton:true, document:{querySelector:()=>null},
     composerText:()=> '提问',normalizeTurnText:compact,countComposerAttachments:()=>1,

@@ -1,5 +1,9 @@
 # 画境 AI 画布（Huajing AI Canvas）
 
+**3.0.2 测试版**　[ChatOpens 参考图上传修复与安装说明](docs/releases/README_RELEASE_3.0.2.md)
+
+**3.0.1 测试版**　[安装、更新说明与验证范围](docs/releases/README_RELEASE_3.0.1.md)
+
 **3.0.0 正式版**　[试用步骤、版本范围和构建说明](docs/releases/README_RELEASE_3.0.0-rc.1.md)
 
 本分支新增「AI 助手」，支持本地拆镜头、确认后生成、核对商品和多尺寸交付。请用独立目录试用并提前备份，下面的 Releases 链接仍指向公开版本。
