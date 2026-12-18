@@ -100,3 +100,72 @@
 .jsb-node-arrange-menu__action:disabled:hover {
   background: transparent;
 }
+
+.jsb-node-arrange-menu [data-arrange="grid"],
+.jsb-node-arrange-menu [data-arrange="snap"][aria-checked="true"] {
+  color: #86e0cd;
+  white-space: pre;
+}
+.hj-snap-guides {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  overflow: hidden;
+  pointer-events: none;
+}
+.hj-snap-guides i { position: absolute; background: #ff588e; box-shadow: 0 0 2px #4e0029; }
+.hj-snap-guides i:first-child { width: 1px; top: 0; bottom: 0; }
+.hj-snap-guides i:last-child { height: 1px; left: 0; right: 0; }
+.hj-grid-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  width: min(544px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  padding: 22px;
+  overflow: auto;
+  border: 1px solid #414a4b;
+  border-radius: 16px;
+  background: #192021;
+  color: #edf5f3;
+  font: 14px/1.5 system-ui, "Microsoft YaHei", sans-serif;
+  box-shadow: 0 16px 60px #0007;
+  color-scheme: dark;
+}
+.hj-grid-dialog::backdrop { background: #060c0caa; }
+.hj-grid-dialog header, .hj-grid-dialog footer, .hj-grid-fields {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.hj-grid-dialog header { justify-content: space-between; margin-bottom: 20px; }
+.hj-grid-dialog header strong { font-size: 19px; }
+.hj-grid-dialog header span, .hj-grid-dialog p { color: #b3c7c3; font-size: 13px; }
+.hj-grid-fields label { flex: 1 1 114px; min-width: 0; display: grid; gap: 6px; font-size: 13px; }
+.hj-grid-fields input, .hj-grid-fields select, .hj-grid-dialog button {
+  font: inherit;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #465051;
+  color: #ecf3f1;
+  background: #242e30;
+  min-width: 0;
+}
+.hj-grid-dialog :focus-visible { outline: 2px solid #6cd5c2; outline-offset: 2px; }
+.hj-grid-dialog .hj-grid-check { display: flex; gap: 8px; align-items: center; margin: 14px 0; }
+.hj-grid-dialog input[type=checkbox] { accent-color: #67d5bb; width: 16px; height: 16px; }
+.hj-grid-dialog canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: radial-gradient(#374240 1px, transparent 1px) 0 0/14px 14px, #101617;
+  border-radius: 10px;
+}
+.hj-grid-dialog p { margin: 10px 0 20px; }
+.hj-grid-dialog footer { justify-content: flex-end; }
+.hj-grid-dialog button { padding: 8px 16px; cursor: pointer; }
+.hj-grid-dialog [name=apply] { background: #61d6bb; color: #102b24; font-weight: 600; border-color: transparent; }
+.hj-grid-dialog button:disabled { opacity: .45; cursor: default; }

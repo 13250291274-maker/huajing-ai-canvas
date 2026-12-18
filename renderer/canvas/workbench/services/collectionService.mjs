@@ -38,7 +38,7 @@ function parameterSummary(task) {
   };
 }
 
-function favoriteCatalogMetadata(record) {
+export function favoriteCatalogMetadata(record) {
   const sourceRefs = Array.isArray(record.sourceRefs) ? record.sourceRefs : [];
   const firstSource = sourceRefs[0] || {};
   const sourceRatios = [...new Set(sourceRefs.map((source) => source.parameters?.aspectRatio).filter((ratio) => typeof ratio === "string"))];

@@ -1,7 +1,7 @@
 {
   "name": "jsb-desktop",
   "productName": "画境 AI 画布",
-  "version": "3.3.0",
+  "version": "3.6.0",
   "description": "画境 AI 画布独立 Windows 桌面版",
   "private": true,
   "main": "src/main.js",
@@ -15,6 +15,8 @@
     "build:dir": "npm run verify-release && electron-builder --win --dir --x64 --publish never --config.directories.output=dist",
     "build:preview": "electron-builder --win nsis --x64 --publish never --config electron-builder.preview.yml",
     "test:gallery": "node scripts/test-gallery-comparison.cjs",
+    "test:arrange": "node scripts/test-arrange.cjs",
+    "test:proof": "node scripts/test-gallery-proof.cjs",
     "test:search": "node scripts/test-gallery-search.cjs",
     "test:export": "node scripts/test-gallery-export.cjs",
     "test:assistant": "node scripts/test-assistant-browser.cjs"

@@ -381,7 +381,7 @@ export function installWorkbench(windowObject = globalThis) {
       "reorder-collections", "move-favorite", "remove-favorite-from-collection", "set-favorite-tags", "delete-favorite",
       "apply-favorite"].includes(action)) return "assetLibrary";
     if (action === "creative:import-asset") return "assetLibrary";
-    if (["prepare-export", "run-export", "load-export-asset-page"].includes(action)) return "newExporter";
+    if (["prepare-export", "run-export", "load-export-asset-page", "save-gallery-proof"].includes(action)) return "newExporter";
     if (action === "creative:export-delivery") return "newExporter";
     if (["creative-flow:start", "creative-flow:resume", "creative-flow:pause", "creative-flow:select",
       "creative-flow:retry-node", "creative-flow:start-from-node", "creative-flow:reconcile"].includes(action)) return "workflowRunner";
@@ -1711,6 +1711,7 @@ export function installWorkbench(windowObject = globalThis) {
         bridge: desktopBridge
       });
       studioController = createStudioController({
+        download: desktopBridge.download,
         workflowCoordinator,
         collectionService,
         exportCoordinator,

@@ -47,43 +47,49 @@
   }
 
   // The original src is retained for copying, downloading, full-screen viewing and editing.
-  const thumbs=new Map(), queue=[];
-  let decoding=0;
-  function pump() {
-    while(decoding<2 && queue.length) {
-      const work=queue.shift();
-      decoding++;
-      work().finally(()=>{decoding--;pump();});
+  const MAX_THUMBS = 96;
+  const thumbs = new Map();
+  const queue = new Map();
+  let decoding = 0;
+  // A cancelled task may still resolve after its URL has been requested again.
+  // Check identity at each expensive boundary, not just membership in the cache.
+  async function decode(source, task) {
+    const current = () => thumbs.get(source) === task;
+    let bitmap;
+    try {
+      const file = await (await fetch(source)).blob();
+      if (!current() || file.type === "image/gif") return;
+      bitmap = await createImageBitmap(file, { resizeWidth: 512, resizeQuality: "medium" });
+      if (!current() || bitmap.height > 4096) return;
+      const surface = new OffscreenCanvas(bitmap.width, bitmap.height);
+      surface.getContext("2d").drawImage(bitmap, 0, 0);
+      const blob = await surface.convertToBlob({ type: "image/webp", quality: 0.88 });
+      if (current()) {
+        task.url = URL.createObjectURL(blob);
+        for (const img of task.waiting) applyThumb(img, source, task.url);
+      }
+    } catch { /* Keep the original when the browser cannot decode or encode. */ }
+    finally {
+      bitmap?.close();
+      task.waiting.clear();
+      task.done = true;
     }
   }
-  function thumb(source) {
-    if(thumbs.has(source))return thumbs.get(source);
-    const promise=new Promise(resolve=>{
-      queue.push(async()=>{
-        let bitmap;
-        try {
-          if(!thumbs.has(source))return resolve(null);
-          const file=await (await fetch(source)).blob();
-          if(file.type==="image/gif")return resolve(null);
-          bitmap=await createImageBitmap(file,{resizeWidth:512,resizeQuality:"medium"});
-          if (bitmap.height>4096)return resolve(null);
-          const surface=new OffscreenCanvas(bitmap.width,bitmap.height);
-          surface.getContext("2d").drawImage(bitmap,0,0);
-          const blob=await surface.convertToBlob({type:"image/webp",quality:0.88});
-          resolve(thumbs.has(source) ? URL.createObjectURL(blob) : null);
-        } catch {resolve(null);} finally {bitmap?.close();}
-      });
-    });
-    thumbs.set(source,promise);
-    pump();
-    if(thumbs.size>96)discard(thumbs.keys().next().value);
-    return promise;
+  function pump() {
+    while (decoding < 2 && queue.size) {
+      const [source, task] = queue.entries().next().value;
+      queue.delete(source);
+      decoding++;
+      decode(source, task).finally(() => { decoding--; pump(); });
+    }
   }
-  function discard(url) {
-    const preview=thumbs.get(url);
-    if (!preview)return;
-    thumbs.delete(url);
-    preview.then(value=>{if(value) URL.revokeObjectURL(value);});
+  function discard(source) {
+    const task = thumbs.get(source);
+    if (!task) return;
+    thumbs.delete(source);
+    queue.delete(source);
+    task.waiting.clear();
+    if (task.url) URL.revokeObjectURL(task.url);
   }
 
   // Allow only counters and known status labels. Never serialize task keys or free-form log data.
@@ -107,28 +113,57 @@
       events:count(payload?.entries),failures:count(payload?.failureEntries),returns};
   }
 
-  const visible=new Set();
-  function resize(img) {
-    const url=img.getAttribute("src");
-    if(!url?.startsWith("blob:"))return;
-    const width=img.getBoundingClientRect().width*(window.devicePixelRatio || 1);
-    if(width>512 || width===0 || (img.naturalWidth && img.naturalWidth<=640 && !img.srcset)){
-      if(img.srcset)img.removeAttribute("srcset");
-      return;
+  const visible = new Set();
+  const displayWidth = img => img.getBoundingClientRect().width * (window.devicePixelRatio || 1);
+  function applyThumb(img, source, url) {
+    if (!img.isConnected || !visible.has(img) || img.getAttribute("src") !== source || img.srcset) return;
+    const width = displayWidth(img);
+    if (width > 0 && width <= 512) img.srcset = url + " 1x";
+  }
+  function refreshThumbnails() {
+    const wanted = new Map();
+    const restore = [];
+    // Measure the viewport first. Don't alternate layout reads with srcset writes.
+    for (const img of visible) {
+      if (!img.isConnected) { visible.delete(img); continue; }
+      const source = img.getAttribute("src");
+      if (!source?.startsWith("blob:")) continue;
+      const width = displayWidth(img);
+      if (width > 512 || width === 0 || (!thumbs.has(source) && img.srcset)) {
+        if (img.srcset) restore.push(img);
+        continue;
+      }
+      if (!img.srcset && (!img.complete || img.naturalWidth <= 640 || img.naturalHeight > img.naturalWidth * 8)) continue;
+      if (!wanted.has(source)) wanted.set(source, []);
+      wanted.get(source).push(img);
     }
-    if(img.srcset || !img.complete || !img.naturalWidth || img.naturalHeight>img.naturalWidth*8) return;
-    thumb(url).then(preview=>{
-      if(preview && visible.has(img) && img.isConnected && img.getAttribute("src")===url &&
-        img.getBoundingClientRect().width*(window.devicePixelRatio||1)<=512)img.srcset=preview+" 1x";
-    });
+    for (const img of restore) img.removeAttribute("srcset");
+    for (const [source, task] of thumbs) {
+      task.waiting.clear();
+      if (!wanted.has(source) && !task.done) discard(source);
+    }
+    // Keep visible previews pinned. Overflow images retain their original src.
+    const idleSources = [...thumbs.keys()].filter(source => !wanted.has(source));
+    for (const [source, images] of wanted) {
+      let task = thumbs.get(source);
+      if (!task) {
+        if (thumbs.size >= MAX_THUMBS && idleSources.length) discard(idleSources.shift());
+        if (thumbs.size >= MAX_THUMBS) continue;
+        task = { waiting: new Set(), done: false, url: null };
+        thumbs.set(source, task);
+        queue.set(source, task);
+      }
+      for (const img of images) {
+        if (task.url && img.srcset !== task.url + " 1x") img.srcset = task.url + " 1x";
+        else if (!task.done) task.waiting.add(img);
+      }
+    }
+    pump();
   }
   let idle;
   function schedule() {
     clearTimeout(idle);
-    idle=setTimeout(()=>visible.forEach(img=>{
-      if(img.isConnected)resize(img);
-      else visible.delete(img);
-    }),160);
+    idle = setTimeout(refreshThumbnails, 160);
   }
   globalThis.__hjCanvasV3={loadUnique,discard,schedule,queueNaturalSize,diagnosticSummary};
   if(!globalThis.document || !globalThis.IntersectionObserver)return;
@@ -150,7 +185,7 @@
     schedule();
   },true);
   window.addEventListener("resize",schedule);
-  window.addEventListener("pagehide",()=>{observer.disconnect();visible.clear();thumbs.forEach((_,url)=>discard(url));});
+  window.addEventListener("pagehide",()=>{clearTimeout(idle);observer.disconnect();visible.clear();thumbs.forEach((_,url)=>discard(url));});
   // A tap previews the original. Holding Space and dragging stays available to pan.
   let point=null,modal=null;
   const close=()=>{modal?.close();modal?.remove();modal=null;};

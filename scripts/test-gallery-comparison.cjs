@@ -13,6 +13,8 @@ async function check(page) {
   const files = [
     "assets/index-BnKmHxkv.css", "theme-v2.css", "workbench/workbench.css", "workspace-redesign.css",
     "workbench/ui/gallerySearch.mjs", "workbench/domain/assetCatalog.mjs",
+    "workbench/ui/proofBook.mjs", "workbench/domain/proofBook.mjs", "workbench/services/proofBook.mjs",
+    "workbench/ui/galleryLists.mjs", "workbench/domain/galleryLists.mjs",
     "workbench/ui/exportControls.mjs", "workbench/ui/galleryPanel.mjs", "workbench/ui/galleryComparison.mjs",
     "workbench/domain/brandPalette.mjs", "workbench/domain/textLayer.mjs", "workbench/domain/sizeFissionPlanner.mjs"
   ];

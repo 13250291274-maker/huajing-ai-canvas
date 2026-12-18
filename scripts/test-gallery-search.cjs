@@ -23,7 +23,7 @@ async function run(browser) {
     return route.fulfill({ path: file, contentType: file.endsWith(".css") ? "text/css" : "text/javascript" });
   });
   await page.goto("https://gallery.test/");
-  await page.evaluate(async () => {
+  const mount = async (replace = false) => {
     const { createWorkbenchDb } = await import("/workbench/storage/workbenchDb.mjs");
     const { createCollectionService } = await import("/workbench/services/collectionService.mjs");
     const { createWorkbenchShell } = await import("/workbench/ui/shell.mjs");
@@ -44,10 +44,11 @@ async function run(browser) {
       nodes.push({ kind: "result", id: "r" + id, taskId: "t" + id, assetId: "a" + id, title: "商品 " + id,
         createdAt: new Date(n === 55 ? "2026-03-08T23:59:59.999" : "2026-03-09T00:00:00").getTime() });
     }
-    const project = { id: "p", name: "日常", updatedAt: 42, graph: { nodes } };
+    if (replace) nodes.find(node => node.id === "r00").assetId = "replacement";
+    const project = { id: "p", name: "日常", updatedAt: replace ? 43 : 42, graph: { nodes } };
     window.reads = 0;
     const reader = {
-      listProjects: async () => [{ id: "p", updatedAt: 42 }],
+      listProjects: async () => [{ id: "p", updatedAt: project.updatedAt }],
       queryProject: async () => project,
       loadAsset: async () => { window.reads++; return blob; }
     };
@@ -69,7 +70,8 @@ async function run(browser) {
     shell.open();
     const result = await controller.refresh({ view: "gallery", currentProjectId: "p" });
     if (result.error) throw new Error(result.error);
-  });
+  };
+  await page.evaluate(mount);
   const action = id => page.locator('[data-action="' + id + '"]');
   const input = id => page.locator('[data-gallery-search="' + id + '"]');
   const card = page.locator("[data-gallery-item]");
@@ -140,8 +142,62 @@ async function run(browser) {
   await page.locator(".hj-gallery__empty").getByText(/没有符合条件/).waitFor();
   await page.setViewportSize({ width: 780, height: 740 });
   assert.ok(await page.locator(".hj-gallery__search").evaluate(form => form.scrollWidth <= form.clientWidth + 1));
+  await action("reset-gallery-search").click();
+  await page.locator('[data-gallery-filter="all"]').click();
+  await input("text").fill("还没有提交");
+  await action("select-gallery-matches").click();
+  await page.locator(".hj-gallery__notice").getByText(/请先点击/).waitFor();
+  await input("text").fill("");
+  await action("select-gallery-matches").click();
+  const count = page.locator("[data-gallery-selection-count]");
+  await count.getByText("已选 57 项", { exact: true }).waitFor();
+  await action("toggle-gallery-list").click();
+  const lists = page.locator(".hj-gallery__lists");
+  assert.ok(await lists.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await lists.locator("input").fill("客户初选");
+  await action("save-gallery-list").click();
+  await lists.getByText(/已保存「客户初选」/).waitFor();
+  const saved = await page.evaluate(() => localStorage.getItem("huajing.gallery.lists.v1.p"));
+  assert.equal(JSON.parse(saved)[0].refs.length, 57);
+  assert.doesNotMatch(saved, /晨光|商品|data:image|prompt/);
+  assert.equal(JSON.parse(saved)[0].refs[0].resultId, "r55");
+  assert.equal(JSON.parse(saved)[0].refs.at(-1).origin, "favorite");
+
+  // A new document with one replaced result and the same IndexedDB and localStorage.
+  await page.reload();
+  await page.evaluate(mount, true);
+  assert.equal(await count.innerText(), "已选 0 项");
+  await action("toggle-gallery-list").click();
+  await action("select-gallery-page").click();
+  await action("load-gallery-list").click();
+  await action("cancel-gallery-list").click();
+  assert.equal(await count.innerText(), "已选 51 项");
+  await action("load-gallery-list").click();
+  await action("confirm-gallery-list").click();
+  await page.locator(".hj-gallery__notice").getByText(/已恢复 56 项.*跳过 1 项/).waitFor();
+  assert.equal(await card.count(), 24);
+  assert.deepEqual((await title.allTextContents()).slice(0, 2), ["商品 55", "商品 01"]);
+  await page.locator('[data-review-offset="24"]').click();
+  await page.locator('[data-review-offset="48"]').click();
+  assert.equal(await card.count(), 8);
+  assert.equal(await title.last().innerText(), "商品 55");
+  assert.equal(await page.evaluate(() => window.reads), 0);
+  await action("clear-gallery-selection").click();
+  await card.first().hover();
+  await card.first().locator("input").check();
+  await action("prepare-export").click();
+  await action("run-export").waitFor();
+  await action("append-gallery-list").click();
+  await count.getByText("已选 57 项", { exact: true }).waitFor();
+  assert.equal(await action("run-export").count(), 0);
+  await action("append-gallery-list").click();
+  await page.locator(".hj-gallery__notice").getByText(/已选 56 项未重复添加/).waitFor();
+  await action("delete-gallery-list").click();
+  await action("confirm-gallery-list").click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("huajing.gallery.lists.v1.p")), null);
+  assert.equal(await count.innerText(), "已选 57 项");
   assert.deepEqual(errors, []);
-  console.log("IndexedDB gallery passed: query, batches, local dates, pagination, review, preview order and favorites.");
+  console.log("IndexedDB gallery passed: query, batches, local dates, pagination, review, preview order, favorites, cross-page selection, saved lists, stale records and restore.");
 }
 
 (async () => {

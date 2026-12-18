@@ -71,6 +71,12 @@ export function createGallerySearch({ document, query, batchSelect, onSearch, re
     filter !== "favorites" && `项目结果 ${resultCount} 项`,
     filter !== "results" && `收藏 ${favoriteCount} 项`
   ].filter(Boolean).join(" · ");
+  // A typed keyword or date may not yet describe the records on screen.
+  const values = () => JSON.stringify([search.value.trim(), batchSelect.value, ratio.value, start.value, end.value]);
+  const applied = values();
+  const markDirty = () => form.setAttribute("data-unapplied", String(values() !== applied));
+  form.addEventListener("input", markDirty);
+  form.addEventListener("change", markDirty);
   let pending = false;
   async function apply(clear = false) {
     if (pending) return;

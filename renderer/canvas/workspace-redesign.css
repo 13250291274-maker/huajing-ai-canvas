@@ -1127,3 +1127,134 @@
   background: color-mix(in srgb, var(--hj-accent) 86%, white);
   color: var(--accent-text, #111);
 }
+
+/* 本机选图清单 */
+#jsb-workbench .hj-gallery__lists {
+  min-width: 0;
+  padding: 12px;
+  background: var(--bg-1);
+  border: 1px solid var(--line-1);
+  border-radius: 12px;
+}
+#jsb-workbench .hj-gallery__lists form,
+#jsb-workbench .hj-gallery__lists form > div,
+#jsb-workbench .hj-gallery__lists > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+#jsb-workbench .hj-gallery__lists form > div:first-child { flex: 1 1 242px; }
+#jsb-workbench .hj-gallery__lists form > div:last-child { flex: 1.35 1 416px; }
+#jsb-workbench .hj-gallery__selection-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#jsb-workbench .hj-gallery__lists > div { margin-top: 8px; overflow-wrap: anywhere; }
+#jsb-workbench .hj-gallery__lists .wb-input {
+  flex: 1 1 125px;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  border: 1px solid var(--line-1);
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: var(--text-1);
+  background: var(--bg-2);
+  font-size: 13px;
+}
+#jsb-workbench .hj-gallery__lists [hidden],
+#jsb-workbench .hj-gallery__lists[hidden],
+#jsb-workbench .hj-gallery__notice[hidden] { display: none; }
+#jsb-workbench .hj-gallery__notice {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-1);
+  border-left: 3px solid var(--hj-accent);
+  padding-left: 10px;
+  overflow-wrap: anywhere;
+}
+
+/* 客户选片，跟随工作台主题 */
+#jsb-workbench .hj-gallery__lists [data-action="proof-gallery-list"] {
+  border-color: var(--line-2);
+  color: var(--text-1);
+}
+#jsb-workbench .hj-proof {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(790px, calc(100vw - 32px));
+  max-height: calc(100dvh - 36px);
+  padding: 20px;
+  border-radius: 16px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-1);
+  color: var(--text-1);
+  overflow: auto;
+  box-shadow: 0 18px 65px #0004;
+}
+#jsb-workbench .hj-proof::backdrop { background: #061314ac; }
+#jsb-workbench .hj-proof header,
+#jsb-workbench .hj-proof nav,
+#jsb-workbench .hj-proof__settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+#jsb-workbench .hj-proof header strong { font-size: 18px; }
+#jsb-workbench .hj-proof header span { margin-right: auto; overflow-wrap: anywhere; }
+#jsb-workbench .hj-proof > nav {
+  margin: 12px 0 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-1);
+}
+#jsb-workbench .hj-proof__settings { align-items: flex-end; }
+#jsb-workbench .hj-proof__settings label:first-child { flex: 1 1 180px; }
+#jsb-workbench .hj-proof label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+#jsb-workbench .hj-proof section > label { margin: 12px 0; }
+#jsb-workbench .hj-proof .wb-input { width: 100%; min-height: 34px; box-sizing: border-box; }
+#jsb-workbench .hj-proof textarea { resize: vertical; }
+#jsb-workbench .hj-proof p {
+  margin: 12px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+#jsb-workbench .hj-proof section nav { justify-content: center; margin-bottom: 8px; font-size: 13px; }
+#jsb-workbench .hj-proof__preview {
+  background: var(--bg-0);
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--line-1);
+  border-radius: 10px;
+  max-height: 48vh;
+}
+#jsb-workbench .hj-proof__preview img {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  max-height: 43vh;
+  box-shadow: 0 4px 16px #0002;
+}
+#jsb-workbench .hj-proof__preview.is-zoomed img { width: 100%; max-height: none; }
+#jsb-workbench .hj-proof .hj-proof__status:not(:empty) {
+  padding: 10px;
+  color: var(--text-1);
+  background: var(--bg-2);
+  border-radius: 8px;
+  margin-bottom: 0;
+}
+#jsb-workbench .hj-gallery__lists .hj-proof [hidden] { display: none; }

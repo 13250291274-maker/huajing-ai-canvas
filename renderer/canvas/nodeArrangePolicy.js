@@ -5,6 +5,9 @@
   const COMPACT_ACTIONS = new Set(["compact", "name", "addition", "random"]);
   const ACTIONS = new Set([
     ...COMPACT_ACTIONS,
+    "grid",
+    "center-x",
+    "center-y",
     "align-left",
     "align-right",
     "align-top",
@@ -124,46 +127,75 @@
     return positions;
   }
 
-  function overlaps(left, right) {
-    return (
-      left.x < right.position.x + right.width &&
-      left.x + left.width > right.position.x &&
-      left.y < right.position.y + right.height &&
-      left.y + left.height > right.position.y
-    );
+  // Move the group just past each blocking interval. Runtime does not depend on
+  // coordinate distance and a zero gutter cannot cause an infinite loop.
+  function avoidUnselected(nodes, selectedIds, positions, gap) {
+    const obstacles = nodes.filter(node => !selectedIds.has(node.id));
+    if (!obstacles.length) return positions;
+    const selected = nodes.filter(node => selectedIds.has(node.id));
+    const intervals = [];
+    for (const node of selected) {
+      const { x, y } = positions.get(node.id);
+      for (const other of obstacles) {
+        const p = other.position;
+        if (p.y >= y + node.height || p.y + other.height <= y || p.x + other.width <= x) continue;
+        intervals.push([p.x - x - node.width, p.x + other.width - x]);
+      }
+    }
+    intervals.sort((a, b) => a[0] - b[0]);
+    let shift = 0;
+    for (const [left, right] of intervals) {
+      if (left >= shift) break;
+      if (right > shift) shift = right + gap;
+    }
+    if (shift) for (const p of positions.values()) p.x += shift;
+    return positions;
   }
 
-  function avoidUnselected(nodes, selectedIds, packedPositions, selectedBounds, gap) {
-    const obstacles = nodes.filter((node) => !selectedIds.has(node.id));
-    if (!obstacles.length) return packedPositions;
-
-    const rightmostObstacle = Math.max(...obstacles.map((node) => node.position.x + node.width));
-    const step = gap;
-    const maxShift = Math.max(0, rightmostObstacle - selectedBounds.left + step);
-    let shift = 0;
-
-    function collides(candidateShift) {
-      for (const node of nodes) {
-        if (!selectedIds.has(node.id)) continue;
-        const position = packedPositions.get(node.id);
-        const candidate = {
-          x: position.x + candidateShift,
-          y: position.y,
-          width: node.width,
-          height: node.height,
-        };
-        if (obstacles.some((obstacle) => overlaps(candidate, obstacle))) return true;
-      }
-      return false;
+  function grid(nodes, origin, gap, columns) {
+    const rows = Math.ceil(nodes.length / columns);
+    const widths = Array(columns).fill(0), heights = Array(rows).fill(0);
+    nodes.forEach((node, i) => {
+      const col = i % columns, row = Math.floor(i / columns);
+      widths[col] = Math.max(widths[col], node.width);
+      heights[row] = Math.max(heights[row], node.height);
+    });
+    function offsets(sizes, start) {
+      let cursor = start;
+      return sizes.map(size => {
+        const offset = cursor;
+        cursor += size + gap;
+        return offset;
+      });
     }
+    const xs = offsets(widths, origin.left), ys = offsets(heights, origin.top);
+    return new Map(nodes.map((node, i) => [node.id, { x: xs[i % columns], y: ys[Math.floor(i / columns)] }]));
+  }
 
-    while (shift <= maxShift && collides(shift)) shift += step;
-    if (collides(shift)) return null;
-
-    if (shift === 0) return packedPositions;
-    return new Map(
-      [...packedPositions].map(([id, position]) => [id, { x: position.x + shift, y: position.y }]),
-    );
+  // Compare edges with edges and centres with centres, per axis. One delta for
+  // the entire dragged set preserves the distance between its members.
+  function snap(moving, targets, zoom) {
+    if (!(zoom > 0) || !Number.isFinite(zoom) || !moving.length) return null;
+    const box = bounds(moving);
+    function nearest(start, end, axis, dimension) {
+      let best = null;
+      const limit = 6 / zoom;
+      const center = (start + end) / 2;
+      function consider(from, to) {
+        const delta = to - from;
+        if (Math.abs(delta) <= limit && (!best || Math.abs(delta) < Math.abs(best.delta))) best = { delta, line: to };
+      }
+      for (const target of targets) {
+        const a = target.position[axis], b = a + target[dimension];
+        consider(start, a);
+        consider(end, b);
+        consider(center, (a + b) / 2);
+        consider(start, b);
+        consider(end, a);
+      }
+      return best;
+    }
+    return { x: nearest(box.left, box.right, "x", "width"), y: nearest(box.top, box.bottom, "y", "height") };
   }
 
   function align(nodes, action, selectedBounds) {
@@ -171,6 +203,8 @@
       nodes.map((node) => {
         let x = node.position.x;
         let y = node.position.y;
+        if (action === "center-x") x = (selectedBounds.left + selectedBounds.right - node.width) / 2;
+        if (action === "center-y") y = (selectedBounds.top + selectedBounds.bottom - node.height) / 2;
         if (action === "align-left") x = selectedBounds.left;
         if (action === "align-right") x = selectedBounds.right - node.width;
         if (action === "align-top") y = selectedBounds.top;
@@ -243,16 +277,31 @@
     }
 
     const gap =
-      Number.isFinite(Number(input.gap)) && Number(input.gap) > 0
+      input.gap != null && Number.isFinite(Number(input.gap)) && Number(input.gap) >= 0
         ? Number(input.gap)
         : DEFAULT_GAP;
     const selectedBounds = bounds(selected);
     let positions;
 
-    if (COMPACT_ACTIONS.has(input.action)) {
+    if (input.action === "grid") {
+      const order = input.order ?? "compact";
+      if (!["compact", "addition", "name"].includes(order)) return fail("网格顺序无效");
+      if (!Number.isInteger(input.gap ?? DEFAULT_GAP) || input.gap < 0 || gap > 512) return fail("间距需要在 0 至 512 之间");
+      const avgWidth = selected.reduce((sum, n) => sum + n.width, 0) / selected.length;
+      const avgHeight = selected.reduce((sum, n) => sum + n.height, 0) / selected.length;
+      const columns = input.columns ?? Math.min(selected.length, Math.max(1,
+        Math.round(Math.sqrt(selected.length * 1.5 * (avgHeight + gap) / (avgWidth + gap)))));
+      if (!Number.isInteger(columns) || columns < 1 || columns > selected.length) return fail("列数超出选择范围");
+      positions = grid(orderedForAction(selected, order), selectedBounds, gap, columns);
+      if (input.avoid !== false) positions = avoidUnselected(nodes, selectedIds, positions, gap);
+      const shift = positions.values().next().value.x - selectedBounds.left;
+      if (![...positions.values()].every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return fail("节点坐标超出范围");
+      return { ok: true, columns, rows: Math.ceil(selected.length / columns), shift,
+        positions: orderByGraph(selected).map(node => ({ id: node.id, ...positions.get(node.id) })) };
+    } else if (COMPACT_ACTIONS.has(input.action)) {
       const ordered = orderedForAction(selected, input.action);
       positions = packRows(ordered, selectedBounds, gap);
-      positions = avoidUnselected(nodes, selectedIds, positions, selectedBounds, gap);
+      positions = avoidUnselected(nodes, selectedIds, positions, gap);
       if (!positions) return fail("无法避开未选中的节点");
     } else if (input.action === "distribute-horizontal") {
       positions = distribute(selected, "x");
@@ -271,5 +320,5 @@
     };
   }
 
-  globalThis.__jsbNodeArrangePolicy = { plan };
+  globalThis.__jsbNodeArrangePolicy = { plan, snap };
 })();

@@ -488,3 +488,20 @@ test("late or failed gallery searches never replace the last successful page con
   const page = await controller.handleAction("load-gallery-page", { kind: "favorites", offset: 50 });
   assert.deepEqual(page.galleryQuery, { searchText: "new" });
 });
+
+test("list resolution checks the active project before lookup and rejects results after a gallery refresh", async () => {
+  const createController = await loadController();
+  const setup = harness();
+  let finish;
+  setup.options.collectionService.getFavoriteMetadataByIds = () => new Promise(resolve => { finish = resolve; });
+  const controller = createController(setup.options);
+  await controller.refresh({ view: "gallery", currentProjectId: "p1" });
+  const star = { origin: "favorite", id: "star", assetId: "a" };
+  const restore = projectId => controller.handleAction("resolve-gallery-list", { projectId, refs: [star] });
+  assert.equal((await restore("other")).status, "failed");
+  assert.equal(finish, undefined);
+  const stale = restore("p1");
+  await controller.refresh({ view: "gallery", currentProjectId: "p2" });
+  finish([{ ...star, type: "image" }]);
+  assert.equal((await stale).status, "rejected");
+});

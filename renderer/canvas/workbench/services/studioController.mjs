@@ -1,3 +1,6 @@
+import { MAX_PROOF_BYTES } from "../domain/proofBook.mjs";
+import { resolveGalleryList, collectGalleryMatches } from "./gallerySelection.mjs";
+
 const ASSET_PAGE_SIZE = 50;
 
 function normalizePage(page, offset, limit, label) {
@@ -28,6 +31,7 @@ export function createStudioController({
   onStatus = () => {},
   runExport,
   selectDirectory,
+  download,
   uuid = () => globalThis.crypto?.randomUUID?.()
 } = {}) {
   if (!workflowCoordinator?.templateService || !workflowCoordinator?.workflowRunService
@@ -250,6 +254,27 @@ export function createStudioController({
             return refresh({ ...lastViewContext, view: "assets", favoriteOffset: payload.offset });
           }
           throw new TypeError("素材分页类型无效。");
+        }
+        case "save-gallery-proof": {
+          if (typeof download !== "function") throw new Error("桌面保存服务不可用。");
+          const { code, bytes, projectId } = payload;
+          if (!projectId || projectId !== galleryContext.currentProjectId) throw new Error("画布已切换，请重新生成选片册。");
+          if (typeof code !== "string" || !/^[A-F0-9]{10}$/.test(code) || !(bytes instanceof Uint8Array)
+            || bytes.length > MAX_PROOF_BYTES || new TextDecoder().decode(bytes.subarray(0, 5)) !== "%PDF-"
+            || new TextDecoder().decode(bytes.subarray(-6)) !== "%%EOF\n") throw new Error("选片册文件无效。");
+          const saved = await download({ filename: `选片册-${code}.pdf`, bytes, saveAs: true });
+          return { status: saved == null ? "cancelled" : "saved" };
+        }
+        case "resolve-gallery-list":
+        case "collect-gallery-matches": {
+          const revision = galleryRevision;
+          const projectId = galleryContext.currentProjectId || null;
+          if (payload.projectId !== projectId) throw new Error("当前画布已切换，请刷新画廊。");
+          const result = action === "resolve-gallery-list"
+            ? await resolveGalleryList(collectionService, projectId, payload.refs)
+            : await collectGalleryMatches(collectionService, galleryContext, payload);
+          if (revision !== galleryRevision) return { status: "rejected", error: "画廊已刷新，请重新选择。" };
+          return result;
         }
         case "search-gallery": {
           return refresh({

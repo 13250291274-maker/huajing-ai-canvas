@@ -830,3 +830,25 @@ test("switching projects clears previous picks and blocks reuse of their preview
   assert.equal(container.querySelector("[data-gallery-select]").checked, false);
   panel.dispose();
 });
+
+test("late cross-page selections cannot undo a manual pick or leak to the next project", async () => {
+  const data = { ...galleryData({ results: [projectResult("a")] }), galleryQuery: {}, galleryProjectId: "project-1" };
+  data.galleryResultPage.total = 51;
+  let finish;
+  const { panel, container } = await createPanel({
+    data, onAction: action => action === "collect-gallery-matches" ? new Promise(resolve => { finish = resolve; }) : undefined
+  });
+  const collect = () => container.querySelector('[data-action="select-gallery-matches"]').click();
+  const pending = collect();
+  choose(container, 0);
+  finish({ items: [projectResult("b")] });
+  await pending;
+  assert.equal(container.querySelector("[data-gallery-selection-count]").textContent, "已选 1 项");
+  assert.match(container.querySelector(".hj-gallery__notice").textContent, /选择已更改/);
+  const second = collect();
+  panel.render(container, { ...galleryData(), currentProjectId: "p2", galleryProjectId: "p2", galleryQuery: {} });
+  finish({ items: [projectResult("a")] });
+  await second;
+  assert.equal(container.querySelector("[data-gallery-selection-count]").textContent, "已选 0 项");
+  panel.dispose();
+});
