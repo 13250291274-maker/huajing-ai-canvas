@@ -1258,3 +1258,25 @@
   margin-bottom: 0;
 }
 #jsb-workbench .hj-gallery__lists .hj-proof [hidden] { display: none; }
+#jsb-workbench .hj-gallery__viewer-counter {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-2, #1c1c1f) 85%, transparent);
+  color: var(--text-2, #b8b8bb);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#jsb-workbench .hj-gallery__viewer-toolbar [data-gallery-viewer-select][aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent, #61d6bb) 22%, var(--bg-2, #1c1c1f));
+  border-color: color-mix(in srgb, var(--accent, #61d6bb) 70%, transparent);
+  color: var(--text-1, #f3f3f4);
+  font-weight: 600;
+}
+
+#jsb-workbench .hj-gallery__viewer-toolbar [data-gallery-viewer-favorite][data-state="complete"] {
+  color: #86e0cd;
+}

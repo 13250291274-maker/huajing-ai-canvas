@@ -170,7 +170,26 @@ export function installGalleryComparison({ document, content, slots, toolbar, bu
     refresh,
     items: () => ordered().map(slot => slot.item),
     handleKey(event) {
-      if (!overlay || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const lower = typeof event.key === "string" ? event.key.toLowerCase() : "";
+      if (lower === "w" && !wipe.disabled) {
+        event.preventDefault?.();
+        switchMode(!overlay);
+        return;
+      }
+      if (lower === "s") {
+        event.preventDefault?.();
+        reversed = !reversed;
+        arrange();
+        return;
+      }
+      if (lower === "l" && !link.disabled) {
+        event.preventDefault?.();
+        linked = !linked;
+        refresh();
+        return;
+      }
+      if (!overlay) return;
       const step = event.shiftKey ? 10 : 1;
       const values = { ArrowLeft: split - step, ArrowRight: split + step, Home: 0, End: 100 };
       if (!Object.hasOwn(values, event.key)) return;

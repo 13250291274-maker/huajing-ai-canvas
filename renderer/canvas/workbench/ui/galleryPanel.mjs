@@ -158,6 +158,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   let exportUi = null;
   let localExportPlan = null;
   let localExportProgress = null;
+  let lastSelectionAnchorId = null;
   const selectedIds = new Set();
   const selectedItems = new Map();
   const itemsById = new Map();
@@ -291,7 +292,30 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     selectionChanged();
   }
 
+  function applyRangeSelection(anchorId, targetItem, checked) {
+    const visible = visibleItems();
+    const start = visible.findIndex((entry) => itemKey(entry) === anchorId);
+    const end = visible.findIndex((entry) => itemKey(entry) === itemKey(targetItem));
+    if (start < 0 || end < 0) return false;
+    const [from, to] = start <= end ? [start, end] : [end, start];
+    for (let index = from; index <= to; index += 1) {
+      const entry = visible[index];
+      if (!isSelectable(entry)) continue;
+      const entryId = itemKey(entry);
+      if (checked) {
+        selectedIds.add(entryId);
+        selectedItems.set(entryId, entry);
+      } else {
+        selectedIds.delete(entryId);
+        selectedItems.delete(entryId);
+      }
+    }
+    syncSelection();
+    return true;
+  }
+
   function replaceSelection(item) {
+    lastSelectionAnchorId = null;
     selectedItems.clear();
     selectedIds.clear();
     if (item) {
@@ -557,7 +581,18 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     checkbox.checked = selectedIds.has(id);
     checkbox.disabled = !isSelectable(item);
     checkbox.setAttribute("data-gallery-select", id);
-    checkbox.addEventListener("change", () => updateSelection(item, checkbox, card));
+    let pendingShiftClick = false;
+    checkbox.addEventListener("click", (event) => {
+      pendingShiftClick = Boolean(event?.shiftKey);
+    });
+    checkbox.addEventListener("change", () => {
+      const useRange = pendingShiftClick;
+      pendingShiftClick = false;
+      if (!useRange || !lastSelectionAnchorId || reviewing || !applyRangeSelection(lastSelectionAnchorId, item, checkbox.checked)) {
+        updateSelection(item, checkbox, card);
+      }
+      lastSelectionAnchorId = id;
+    });
     selectLabel.prepend?.(checkbox);
     if (!selectLabel.prepend) selectLabel.append(checkbox);
     controls.append(selectLabel);
@@ -785,20 +820,90 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     fit.addEventListener("click", () => setViewerScale("fit"));
     const actual = createButton(document, "100%", "hj-gallery__button hj-gallery__button--quiet", { "data-gallery-actual": "" });
     actual.addEventListener("click", () => setViewerScale("actual"));
+    const backdropModes = ["dark", "checker", "light"];
     const backdropGroup = createElement(document, "div", "hj-gallery__backdrop-controls");
+    function applyViewerBackdrop(mode) {
+      viewerBackdrop = mode;
+      viewer.setAttribute("data-backdrop", mode);
+      for (const el of backdropGroup.querySelectorAll?.("[data-gallery-backdrop]") || []) {
+        el.setAttribute("aria-pressed", el.getAttribute("data-gallery-backdrop") === mode ? "true" : "false");
+      }
+    }
+    activeViewer.cycleBackdrop = () => {
+      const nextIndex = (backdropModes.indexOf(viewerBackdrop) + 1) % backdropModes.length;
+      applyViewerBackdrop(backdropModes[nextIndex]);
+    };
     for (const [mode, label] of [["dark", "深底"], ["checker", "棋盘格"], ["light", "浅底"]]) {
       const btn = createButton(document, label, "hj-gallery__button hj-gallery__button--quiet hj-gallery__button--compact", { "data-gallery-backdrop": mode });
       btn.setAttribute("aria-pressed", viewerBackdrop === mode ? "true" : "false");
-      btn.addEventListener("click", () => {
-        viewerBackdrop = mode;
-        viewer.setAttribute("data-backdrop", mode);
-        for (const el of backdropGroup.querySelectorAll?.("[data-gallery-backdrop]") || []) {
-          el.setAttribute("aria-pressed", el.getAttribute("data-gallery-backdrop") === mode ? "true" : "false");
-        }
-      });
+      btn.addEventListener("click", () => applyViewerBackdrop(mode));
       backdropGroup.append(btn);
     }
     const title = createElement(document, "strong", "hj-gallery__viewer-title", activeViewer.items.map(itemTitle).join(" / "));
+    let viewerCounter = null;
+    let viewerSelect = null;
+    let viewerFavorite = null;
+    if (!activeViewer.compare) {
+      const currentItem = activeViewer.items[0];
+      const totalCount = Math.max(1, activeViewer.sourceItems.length);
+      viewerCounter = createElement(document, "span", "hj-gallery__viewer-counter", `${activeViewer.sourceIndex + 1} / ${totalCount}`);
+      viewerCounter.setAttribute("data-gallery-viewer-counter", "");
+      viewerSelect = createButton(document, "勾选", "hj-gallery__button hj-gallery__button--quiet hj-gallery__button--compact", { "data-gallery-viewer-select": "" });
+      viewerSelect.title = "快捷键 Space 或 X 勾选/取消勾选";
+      viewerSelect.disabled = !isSelectable(currentItem);
+      const syncViewerSelect = () => {
+        const currentId = itemKey(currentItem);
+        const isChecked = selectedIds.has(currentId);
+        const orderIndex = isChecked ? [...selectedIds].indexOf(currentId) : -1;
+        viewerSelect.setAttribute("aria-pressed", String(isChecked));
+        viewerSelect.textContent = isChecked ? `已选 #${orderIndex + 1}` : "勾选";
+      };
+      const toggleViewerSelect = () => {
+        if (!isSelectable(currentItem)) return;
+        const currentId = itemKey(currentItem);
+        const nextChecked = !selectedIds.has(currentId);
+        if (nextChecked) {
+          selectedIds.add(currentId);
+          selectedItems.set(currentId, currentItem);
+        } else {
+          selectedIds.delete(currentId);
+          selectedItems.delete(currentId);
+        }
+        if (reviewing) {
+          activeViewer.dirtyReview = true;
+        } else {
+          for (const card of root?.querySelectorAll?.("[data-gallery-item]") || []) {
+            if (card.getAttribute("data-gallery-item") !== currentId) continue;
+            card.setAttribute("data-selected", String(nextChecked));
+            const box = card.querySelector?.("[data-gallery-select]");
+            if (box) box.checked = nextChecked;
+          }
+        }
+        selectionChanged();
+        syncViewerSelect();
+      };
+      viewerSelect.addEventListener("click", toggleViewerSelect);
+      activeViewer.toggleSelect = toggleViewerSelect;
+      syncViewerSelect();
+      if (currentItem.origin === "project-result" && !isTextCompositeItem(currentItem)) {
+        viewerFavorite = createButton(document, "收藏", "hj-gallery__button hj-gallery__button--quiet hj-gallery__button--compact", { "data-gallery-viewer-favorite": "" });
+        viewerFavorite.title = "快捷键 F 收藏当前结果";
+        viewerFavorite.addEventListener("click", async () => {
+          if (viewerFavorite.disabled) return;
+          viewerFavorite.disabled = true;
+          viewerFavorite.setAttribute("data-state", "loading");
+          try {
+            requireActionSuccess(await send("favorite-result", { projectId: currentItem.projectId, resultId: currentItem.resultId }));
+            viewerFavorite.setAttribute("data-state", "complete");
+            viewerFavorite.textContent = "已收藏";
+          } catch {
+            viewerFavorite.setAttribute("data-state", "error");
+            viewerFavorite.disabled = false;
+          }
+        });
+        activeViewer.favoriteButton = viewerFavorite;
+      }
+    }
     const viewerSendRef = createButton(document, "发到画布做参考图", "hj-gallery__button hj-gallery__button--primary", { "data-action": "send-gallery-to-canvas" });
     viewerSendRef.addEventListener("click", async () => {
       viewerSendRef.disabled = true;
@@ -814,10 +919,12 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     close.addEventListener("click", closeViewer);
     const modes = createElement(document, "div", "hj-gallery__backdrop-controls");
     if (activeViewer.compare) toolbar.append(modes);
-    else toolbar.append(previous, next);
+    else toolbar.append(previous, next, viewerCounter);
     const zoom = createElement(document, "div", "hj-gallery__backdrop-controls");
     zoom.append(fit, actual);
     toolbar.append(zoom, backdropGroup);
+    if (viewerSelect) toolbar.append(viewerSelect);
+    if (viewerFavorite) toolbar.append(viewerFavorite);
     if (!activeViewer.compare) toolbar.append(title);
     if (activeViewer.items.every(item => isSelectable(item) && !isTextCompositeItem(item))) toolbar.append(viewerSendRef);
     toolbar.append(close);
@@ -938,14 +1045,43 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
       } else if (event.key === "Escape") {
         event.preventDefault?.();
         closeViewer();
+      } else if (!event.altKey && !event.ctrlKey && !event.metaKey && !["INPUT", "TEXTAREA", "SELECT"].includes(activeElement?.tagName)) {
+        const lower = typeof event.key === "string" ? event.key.toLowerCase() : "";
+        if (lower === "z") {
+          event.preventDefault?.();
+          setViewerScale(activeViewer.scale === "actual" ? "fit" : "actual");
+        } else if (event.key === "1") {
+          event.preventDefault?.();
+          setViewerScale("actual");
+        } else if (event.key === "0") {
+          event.preventDefault?.();
+          setViewerScale("fit");
+        } else if (lower === "b") {
+          event.preventDefault?.();
+          activeViewer.cycleBackdrop?.();
+        } else if (activeViewer.compare) {
+          activeViewer.comparison.handleKey(event);
+        } else if (event.key === "ArrowLeft") {
+          event.preventDefault?.();
+          navigateViewer(-1);
+        } else if (event.key === "ArrowRight") {
+          event.preventDefault?.();
+          navigateViewer(1);
+        } else if (event.key === "Home") {
+          event.preventDefault?.();
+          jumpViewer(0);
+        } else if (event.key === "End") {
+          event.preventDefault?.();
+          jumpViewer(activeViewer.sourceItems.length - 1);
+        } else if (lower === "x" || (event.key === " " && activeElement?.tagName !== "BUTTON" && activeElement?.tagName !== "SUMMARY")) {
+          event.preventDefault?.();
+          activeViewer.toggleSelect?.();
+        } else if (lower === "f" && activeViewer.favoriteButton && !activeViewer.favoriteButton.disabled) {
+          event.preventDefault?.();
+          activeViewer.favoriteButton.click();
+        }
       } else if (activeViewer.compare) {
         activeViewer.comparison.handleKey(event);
-      } else if (event.key === "ArrowLeft") {
-        event.preventDefault?.();
-        navigateViewer(-1);
-      } else if (event.key === "ArrowRight") {
-        event.preventDefault?.();
-        navigateViewer(1);
       }
     };
     document.addEventListener?.("keydown", viewerKeyHandler);
@@ -976,15 +1112,29 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
 
   function closeViewer() {
     const target = activeViewer?.returnFocus;
+    const dirtyReview = Boolean(activeViewer?.dirtyReview);
     clearViewer();
+    if (dirtyReview && reviewing) renderCurrent();
     target?.focus?.({ preventScroll: true });
+  }
+
+  function jumpViewer(index) {
+    if (!activeViewer || activeViewer.compare || activeViewer.sourceItems.length < 2) return;
+    const items = activeViewer.sourceItems;
+    const bounded = Math.max(0, Math.min(items.length - 1, index));
+    if (bounded === activeViewer.sourceIndex) return;
+    const dirtyReview = Boolean(activeViewer.dirtyReview);
+    openViewer([items[bounded]], items, bounded, false);
+    if (dirtyReview && activeViewer) activeViewer.dirtyReview = true;
   }
 
   function navigateViewer(direction) {
     if (!activeViewer || activeViewer.compare || activeViewer.sourceItems.length < 2) return;
     const items = activeViewer.sourceItems;
     const index = (activeViewer.sourceIndex + direction + items.length) % items.length;
+    const dirtyReview = Boolean(activeViewer.dirtyReview);
     openViewer([items[index]], items, index, false);
+    if (dirtyReview && activeViewer) activeViewer.dirtyReview = true;
   }
 
   function paintProgress() {
@@ -1232,6 +1382,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     review.addEventListener("click", () => {
       reviewing = !reviewing;
       reviewOffset = 0;
+      lastSelectionAnchorId = null;
       renderCurrent();
     });
     const list = visibleItems();
@@ -1352,6 +1503,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
         listState = {};
         thumbnailValues.clear();
         localQuery = {};
+        lastSelectionAnchorId = null;
       }
       if (scopeChanged && selectedIds.size) {
         selectedIds.clear();

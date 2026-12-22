@@ -1,7 +1,7 @@
 {
   "name": "jsb-desktop",
   "productName": "画境 AI 画布",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "description": "画境 AI 画布独立 Windows 桌面版",
   "private": true,
   "main": "src/main.js",
@@ -19,7 +19,8 @@
     "test:proof": "node scripts/test-gallery-proof.cjs",
     "test:search": "node scripts/test-gallery-search.cjs",
     "test:export": "node scripts/test-gallery-export.cjs",
-    "test:assistant": "node scripts/test-assistant-browser.cjs"
+    "test:assistant": "node scripts/test-assistant-browser.cjs",
+    "test:v37": "node scripts/test-v37.cjs"
   },
   "devDependencies": {
     "electron": "44.10.2",

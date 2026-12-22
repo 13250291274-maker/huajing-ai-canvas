@@ -169,3 +169,21 @@
 .hj-grid-dialog button { padding: 8px 16px; cursor: pointer; }
 .hj-grid-dialog [name=apply] { background: #61d6bb; color: #102b24; font-weight: 600; border-color: transparent; }
 .hj-grid-dialog button:disabled { opacity: .45; cursor: default; }
+.hj-grid-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.hj-grid-dialog .hj-grid-presets button {
+  padding: 5px 11px;
+  font-size: 12px;
+  border-radius: 999px;
+  background: #1f282a;
+}
+.hj-grid-dialog .hj-grid-presets button[aria-pressed="true"] {
+  background: #234d46;
+  border-color: #67d5bb;
+  color: #effffa;
+  font-weight: 600;
+}

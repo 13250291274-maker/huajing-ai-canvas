@@ -5,18 +5,49 @@
   const MENU_WIDTH = 172;
   const SUBMENU_WIDTH = 176;
   const SUBMENU_MAX_HEIGHT = 250;
-  const COMPACT_ACTIONS = new Set(["grid", "compact", "name", "addition", "random"]);
+  const COMPACT_ACTIONS = new Set(["grid", "row", "column", "compact", "name", "addition", "random"]);
   const boundCanvases = new WeakSet();
   let currentMenu = null;
 
   const SNAP_KEY = "huajing.canvas.snap.v1";
+  const GRID_PREFS_KEY = "huajing.canvas.gridPrefs.v1";
+  const MAX_UNDO_STEPS = 20;
   let snapEnabled = false;
   try { snapEnabled = localStorage.getItem(SNAP_KEY) === "1"; } catch {}
+  let sessionGridPrefs = { gap: 32, order: "compact", avoid: true };
   let bypass = false;
   let guides = null;
   let dragging = false;
-  let previous = null;
+  let undoStack = [];
   let writing = false;
+
+  function readGridPrefs() {
+    try {
+      const raw = localStorage.getItem(GRID_PREFS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const gap = Number.isInteger(parsed?.gap) && parsed.gap >= 0 && parsed.gap <= 512 ? parsed.gap : 32;
+        const order = ["compact", "name", "addition"].includes(parsed?.order) ? parsed.order : "compact";
+        const avoid = typeof parsed?.avoid === "boolean" ? parsed.avoid : true;
+        sessionGridPrefs = { gap, order, avoid };
+      }
+    } catch {}
+    return { ...sessionGridPrefs };
+  }
+
+  function saveGridPrefs(prefs) {
+    const gap = Number.isInteger(prefs?.gap) && prefs.gap >= 0 && prefs.gap <= 512 ? prefs.gap : 32;
+    const order = ["compact", "name", "addition"].includes(prefs?.order) ? prefs.order : "compact";
+    const avoid = typeof prefs?.avoid === "boolean" ? prefs.avoid : true;
+    sessionGridPrefs = { gap, order, avoid };
+    try { localStorage.setItem(GRID_PREFS_KEY, JSON.stringify(sessionGridPrefs)); } catch {}
+  }
+
+  function topUndo(snapshot) {
+    if (!undoStack.length) return null;
+    const entry = undoStack[undoStack.length - 1];
+    return matches(snapshot, entry.projectId, entry.after) ? entry : null;
+  }
 
   function clearGuides() {
     guides?.remove();
@@ -108,7 +139,15 @@
     writing = true;
     try {
       await bridge.moveNodes(positions);
-      previous = undo ? null : { projectId: snapshot.projectId, before, after: positions };
+      if (undo) {
+        undoStack.pop();
+      } else {
+        if (undoStack.length && undoStack[undoStack.length - 1].projectId !== snapshot.projectId) {
+          undoStack = [];
+        }
+        undoStack.push({ projectId: snapshot.projectId, before, after: positions });
+        if (undoStack.length > MAX_UNDO_STEPS) undoStack.shift();
+      }
     } finally { writing = false; }
   }
 
@@ -124,23 +163,56 @@
     catch (error) { return showToast(error.message); }
     const selected = new Set(ids);
     const before = nodes.filter(n => selected.has(n.id)).map(n => ({ id: n.id, ...n.position }));
+    const prefs = readGridPrefs();
     const dialog = document.createElement("dialog");
     dialog.className = "hj-grid-dialog";
     dialog.setAttribute("aria-label", "智能网格");
     dialog.innerHTML = `
       <header><strong>智能网格</strong><span>已选 ${ids.length} 个节点</span></header>
+      <div class="hj-grid-presets" role="group" aria-label="快捷布局预设">
+        <button type="button" data-grid-preset="auto">自动</button>
+        <button type="button" data-grid-preset="row">单行</button>
+        <button type="button" data-grid-preset="column">单列</button>
+        <button type="button" data-grid-preset="2" ${ids.length < 2 ? "disabled" : ""}>2 列</button>
+        <button type="button" data-grid-preset="3" ${ids.length < 3 ? "disabled" : ""}>3 列</button>
+        <button type="button" data-grid-preset="4" ${ids.length < 4 ? "disabled" : ""}>4 列</button>
+      </div>
       <div class="hj-grid-fields">
         <label>列数<input name="columns" type="number" min="1" max="${ids.length}" step="1" placeholder="自动"></label>
-        <label>间距（画布单位）<input name="gap" type="number" min="0" max="512" step="1" value="32"></label>
+        <label>间距（画布单位）<input name="gap" type="number" min="0" max="512" step="1" value="${prefs.gap}"></label>
         <label>排列顺序<select name="order"><option value="compact">从上到下</option><option value="name">按名称</option><option value="addition">按加入顺序</option></select></label>
       </div>
-      <label class="hj-grid-check"><input type="checkbox" name="avoid" checked>避开未选节点</label>
+      <label class="hj-grid-check"><input type="checkbox" name="avoid" ${prefs.avoid ? "checked" : ""}>避开未选节点</label>
       <canvas width="960" height="400" aria-label="排列后的位置示意"></canvas>
       <p role="status"></p>
       <footer><button type="button" name="cancel">取消</button><button type="button" name="apply">应用排列</button></footer>`;
     const field = name => dialog.querySelector('[name="' + name + '"]');
+    field("order").value = prefs.order;
     const apply = field("apply"), note = dialog.querySelector("p");
     const preview = dialog.querySelector("canvas"), ctx = preview.getContext("2d");
+    const presetButtons = [...dialog.querySelectorAll("[data-grid-preset]")];
+    function syncPresets() {
+      const raw = field("columns").value.trim();
+      const col = raw ? Number(raw) : null;
+      for (const btn of presetButtons) {
+        const key = btn.getAttribute("data-grid-preset");
+        const active = (key === "auto" && col === null)
+          || (key === "row" && col === ids.length)
+          || (key === "column" && col === 1)
+          || (Number(key) > 1 && col === Number(key));
+        btn.setAttribute("aria-pressed", String(active));
+      }
+    }
+    for (const btn of presetButtons) {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-grid-preset");
+        if (key === "auto") field("columns").value = "";
+        else if (key === "row") field("columns").value = String(ids.length);
+        else if (key === "column") field("columns").value = "1";
+        else field("columns").value = key;
+        paint();
+      });
+    }
     const byId = new Map(nodes.map(n => [n.id, n]));
     function options() {
       return { action: "grid", selectedIds: ids, avoid: field("avoid").checked, order: field("order").value,
@@ -148,6 +220,7 @@
     }
     let plan;
     function paint() {
+      syncPresets();
       ctx.clearRect(0, 0, preview.width, preview.height);
       const config = options();
       plan = globalThis.__jsbNodeArrangePolicy.plan({ nodes, ...config });
@@ -196,9 +269,11 @@
         const liveNodes = collectLayoutNodes(current, ids, "grid");
         if (liveNodes.some(n => selected.has(n.id) &&
           (n.width !== byId.get(n.id)?.width || n.height !== byId.get(n.id)?.height))) throw new Error("节点尺寸已变化");
-        const fresh = globalThis.__jsbNodeArrangePolicy.plan({ nodes: liveNodes, ...options() });
+        const config = options();
+        const fresh = globalThis.__jsbNodeArrangePolicy.plan({ nodes: liveNodes, ...config });
         if (!fresh.ok || JSON.stringify(fresh.positions) !== JSON.stringify(plan.positions)) throw new Error("节点尺寸或障碍位置已变化");
         await commit(live, current, fresh.positions);
+        saveGridPrefs(config);
         dialog.close();
       } catch (error) { note.textContent = error.message + "，请取消后重新打开。"; }
     };
@@ -300,8 +375,9 @@
       }
 
       if (action === "undo") {
-        if (!previous || !matches(snapshot, previous.projectId, previous.after)) throw new Error("选择或位置已变化，无法撤销");
-        await commit(bridge, snapshot, previous.before, true);
+        const entry = topUndo(snapshot);
+        if (!entry) throw new Error("选择或位置已变化，无法撤销");
+        await commit(bridge, snapshot, entry.before, true);
         closeMenu();
         return;
       }
@@ -348,6 +424,8 @@
       {
         label: "排列",
         actions: [
+          ["单行横排", "row"],
+          ["单列竖排", "column"],
           ["紧凑排布", "compact"],
           ["按名称", "name"],
           ["按加入顺序", "addition"],
@@ -431,7 +509,7 @@
     snap.setAttribute("role", "menuitemcheckbox");
     snap.setAttribute("aria-checked", String(snapEnabled));
     snap.title = "Ctrl+Shift+. 切换，拖动时按住 Ctrl 临时关闭";
-    if (previous && matches(snapshot, previous.projectId, previous.after)) quick("撤销上次排列", "undo", () => runAction("undo"));
+    if (topUndo(snapshot)) quick(undoStack.length > 1 ? `撤销上次排列（可撤 ${undoStack.length} 步）` : "撤销上次排列", "undo", () => runAction("undo"));
     document.body.append(menu);
     const openSubmenuLeft = x + MENU_WIDTH + SUBMENU_WIDTH + 8 > window.innerWidth;
     menu.classList.toggle("is-submenu-left", openSubmenuLeft);

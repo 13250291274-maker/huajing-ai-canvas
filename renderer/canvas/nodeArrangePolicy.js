@@ -6,6 +6,8 @@
   const ACTIONS = new Set([
     ...COMPACT_ACTIONS,
     "grid",
+    "row",
+    "column",
     "center-x",
     "center-y",
     "align-left",
@@ -292,6 +294,17 @@
       const columns = input.columns ?? Math.min(selected.length, Math.max(1,
         Math.round(Math.sqrt(selected.length * 1.5 * (avgHeight + gap) / (avgWidth + gap)))));
       if (!Number.isInteger(columns) || columns < 1 || columns > selected.length) return fail("列数超出选择范围");
+      positions = grid(orderedForAction(selected, order), selectedBounds, gap, columns);
+      if (input.avoid !== false) positions = avoidUnselected(nodes, selectedIds, positions, gap);
+      const shift = positions.values().next().value.x - selectedBounds.left;
+      if (![...positions.values()].every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return fail("节点坐标超出范围");
+      return { ok: true, columns, rows: Math.ceil(selected.length / columns), shift,
+        positions: orderByGraph(selected).map(node => ({ id: node.id, ...positions.get(node.id) })) };
+    } else if (input.action === "row" || input.action === "column") {
+      const order = input.order ?? "compact";
+      if (!["compact", "addition", "name"].includes(order)) return fail("排列顺序无效");
+      if (!Number.isInteger(input.gap ?? DEFAULT_GAP) || input.gap < 0 || gap > 512) return fail("间距需要在 0 至 512 之间");
+      const columns = input.action === "row" ? selected.length : 1;
       positions = grid(orderedForAction(selected, order), selectedBounds, gap, columns);
       if (input.avoid !== false) positions = avoidUnselected(nodes, selectedIds, positions, gap);
       const shift = positions.values().next().value.x - selectedBounds.left;
