@@ -2,6 +2,23 @@ import { buildProofPdf, MAX_PROOF_ITEMS, parsePicks, proofCode } from "../domain
 import { renderProofPages } from "../services/proofBook.mjs";
 import { NAME_LIMIT } from "../domain/galleryLists.mjs";
 
+function countRawPickNumbers(text) {
+  const parts = String(text || "").normalize("NFKC").replace(/\s*[-–—~至]\s*/gu, "-").split(/[\s,、;]+/u).filter(Boolean);
+  let total = 0;
+  for (const part of parts) {
+    const match = /^#?(\d{1,3})(?:-#?(\d{1,3}))?$/.exec(part);
+    if (!match) return 0;
+    const first = Number(match[1]), last = Number(match[2] || match[1]);
+    total += last - first + 1;
+  }
+  return total;
+}
+
+export function buildProofShareMessage(titleText, code, count) {
+  const heading = String(titleText || "").trim() || "作品选片";
+  return `【${heading}】\n选片册号：${code}\n共 ${count} 张，请查看选片 PDF 后直接回复「册号 + 选中的图片编号」（例如：${code}，选 1、3、5-8）。`;
+}
+
 export function openProofBook({ document, host, projectId, row, send, savePicks, onClose }) {
   const make = (tag, text = "", cls = "") => {
     const el = document.createElement(tag);
@@ -43,9 +60,11 @@ export function openProofBook({ document, host, projectId, row, send, savePicks,
   }
   const build = button("build", "生成预览", true);
   const save = button("save", "保存 PDF");
+  const copySummary = button("copy-summary", "复制选片话术");
+  copySummary.title = "复制包含册号与编号回复示例的文本，直接发给客户";
   const stop = button("stop", "停止生成");
   const settings = make("div", "", "hj-proof__settings");
-  settings.append(field("对外标题", "title", title), field("每页", "layout", layout), build, stop, save);
+  settings.append(field("对外标题", "title", title), field("每页", "layout", layout), build, stop, save, copySummary);
   const preview = make("div", "", "hj-proof__preview");
   const image = make("img");
   image.alt = "选片册页面预览";
@@ -60,6 +79,14 @@ export function openProofBook({ document, host, projectId, row, send, savePicks,
   const codeInput = make("input"), picks = make("textarea"), name = make("input");
   codeInput.placeholder = "输入 PDF 页眉中的 10 位册号";
   codeInput.maxLength = 20;
+  const fillCode = button("fill-code", "填入本清单册号");
+  fillCode.title = "自动填入当前清单对应的 10 位册号";
+  const codeField = make("label", "册号");
+  const codeRow = make("div", "", "hj-proof__code-row");
+  codeInput.className = "wb-input";
+  codeInput.setAttribute("data-proof", "code");
+  codeRow.append(codeInput, fillCode);
+  codeField.append(codeRow);
   picks.rows = 3;
   picks.maxLength = 2000;
   picks.placeholder = "例如 3、1、5-8";
@@ -68,7 +95,7 @@ export function openProofBook({ document, host, projectId, row, send, savePicks,
   const count = make("p");
   const apply = button("apply", "另存为新清单", true);
   reply.append(make("p", "按客户给出的顺序选图。重复编号只保留第一次，原清单和当前勾选不变。"),
-    field("册号", "code", codeInput), field("图片编号", "picks", picks), count,
+    codeField, field("图片编号", "picks", picks), count,
     field("新清单名称", "name", name), apply);
   const note = make("p", "", "hj-proof__status");
   note.setAttribute("role", "status");
@@ -122,7 +149,7 @@ export function openProofBook({ document, host, projectId, row, send, savePicks,
   }
   function lock(busy, cancellable = false) {
     for (const el of [title, layout, design, feedback, codeInput, picks, name]) el.disabled = busy;
-    build.disabled = apply.disabled = busy || oversized;
+    build.disabled = apply.disabled = copySummary.disabled = fillCode.disabled = busy || oversized;
     save.disabled = busy || !pages.length;
     stop.hidden = !(busy && cancellable);
     build.hidden = !stop.hidden;
@@ -172,11 +199,31 @@ export function openProofBook({ document, host, projectId, row, send, savePicks,
     if (result?.status !== "saved") throw new Error(result?.error || "PDF 未保存，请确认桌面导出功能已启用。");
     status(`已保存 PDF · 册号 ${id}。请让客户回复册号和图片编号。`);
   });
+  copySummary.onclick = run(async signal => {
+    const id = await getCode();
+    signal.throwIfAborted();
+    const text = buildProofShareMessage(title.value, id, row.refs.length);
+    if (!navigator?.clipboard?.writeText) {
+      throw new Error(`当前环境不支持剪贴板写入，册号为 ${id}。`);
+    }
+    await navigator.clipboard.writeText(text);
+    status(`已复制选片话术（册号 ${id}），可直接发给客户。`);
+  });
+  fillCode.onclick = run(async signal => {
+    const id = await getCode();
+    signal.throwIfAborted();
+    codeInput.value = id;
+    status(`已填入当前清单册号 ${id}，请输入客户回复的图片编号。`);
+    picks.focus();
+  });
   picks.oninput = () => {
     status("");
     try {
       const numbers = parsePicks(picks.value, row.refs.length);
-      count.textContent = `已选 ${numbers.length} 张 · ` + numbers.join("、");
+      const rawTotal = countRawPickNumbers(picks.value);
+      const dupCount = Math.max(0, rawTotal - numbers.length);
+      const dupHint = dupCount > 0 ? `（已自动去重 ${dupCount} 项）` : "";
+      count.textContent = `已选 ${numbers.length} 张${dupHint} · ` + numbers.join("、");
     } catch (error) { count.textContent = picks.value.trim() ? error.message : ""; }
   };
   apply.onclick = run(async signal => {

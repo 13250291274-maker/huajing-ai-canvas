@@ -159,6 +159,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
   let localExportPlan = null;
   let localExportProgress = null;
   let lastSelectionAnchorId = null;
+  let draggedReviewIndex = null;
   const selectedIds = new Set();
   const selectedItems = new Map();
   const itemsById = new Map();
@@ -466,6 +467,52 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     });
   }
 
+  function itemSortTimestamp(item) {
+    const favoriteSource = Array.isArray(item?.sourceRefs) ? item.sourceRefs[0] : null;
+    const raw = item?.date ?? item?.createdAt ?? item?.updatedAt ?? favoriteSource?.savedAt ?? 0;
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    const parsed = Date.parse(String(raw || ""));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function moveSelectedItem(fromIndex, toIndex) {
+    const ids = [...selectedIds];
+    if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex)) return false;
+    if (fromIndex < 0 || fromIndex >= ids.length || toIndex < 0 || toIndex >= ids.length || fromIndex === toIndex) {
+      return false;
+    }
+    const [movedId] = ids.splice(fromIndex, 1);
+    ids.splice(toIndex, 0, movedId);
+    selectedIds.clear();
+    for (const key of ids) selectedIds.add(key);
+    reviewOffset = Math.max(0, Math.floor(toIndex / reviewSize) * reviewSize);
+    syncSelection();
+    return true;
+  }
+
+  function sortSelectedItems(mode) {
+    const ids = [...selectedIds];
+    if (ids.length < 2) return false;
+    if (mode === "reverse") {
+      ids.reverse();
+    } else if (mode === "name") {
+      ids.sort((a, b) => itemTitle(selectedItems.get(a)).localeCompare(
+        itemTitle(selectedItems.get(b)), "zh-CN", { numeric: true, sensitivity: "base" }
+      ));
+    } else if (mode === "newest") {
+      ids.sort((a, b) => itemSortTimestamp(selectedItems.get(b)) - itemSortTimestamp(selectedItems.get(a)));
+    } else if (mode === "oldest") {
+      ids.sort((a, b) => itemSortTimestamp(selectedItems.get(a)) - itemSortTimestamp(selectedItems.get(b)));
+    } else {
+      return false;
+    }
+    selectedIds.clear();
+    for (const key of ids) selectedIds.add(key);
+    reviewOffset = 0;
+    syncSelection();
+    return true;
+  }
+
   function reviewControls(item, index) {
     const row = createElement(document, "div", "hj-gallery__order");
     row.setAttribute("data-gallery-position", index + 1);
@@ -473,7 +520,7 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     open.addEventListener("click", () => openItem(item, selectedList()));
     row.append(createElement(document, "strong", "", "#" + (index + 1)), open);
     for (const [action, text, target] of [
-      ["first", "置顶", 0], ["up", "前移", index - 1], ["down", "后移", index + 1], ["remove", "移除", null]
+      ["first", "置顶", 0], ["up", "前移", index - 1], ["down", "后移", index + 1], ["last", "置底", selectedIds.size - 1], ["remove", "移除", null]
     ]) {
       const button = createButton(document, text, "hj-gallery__button", { "data-gallery-order": action });
       button.setAttribute("aria-label", `${text}第 ${index + 1} 项`);
@@ -571,7 +618,46 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     }
 
     if (reviewing) {
-      card.append(reviewControls(item, reviewOffset + index));
+      const absIndex = reviewOffset + index;
+      card.draggable = true;
+      card.setAttribute("data-review-index", String(absIndex));
+      card.addEventListener("dragstart", (event) => {
+        draggedReviewIndex = absIndex;
+        card.classList?.add?.("is-dragging");
+        try {
+          if (event?.dataTransfer) {
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", String(absIndex));
+          }
+        } catch {}
+      });
+      card.addEventListener("dragover", (event) => {
+        event?.preventDefault?.();
+        if (draggedReviewIndex !== null && draggedReviewIndex !== absIndex) {
+          card.classList?.add?.("is-drag-over");
+        }
+      });
+      card.addEventListener("dragleave", () => {
+        card.classList?.remove?.("is-drag-over");
+      });
+      card.addEventListener("drop", (event) => {
+        event?.preventDefault?.();
+        card.classList?.remove?.("is-drag-over");
+        let fromIndex = draggedReviewIndex;
+        if (fromIndex === null) {
+          const raw = event?.dataTransfer?.getData?.("text/plain");
+          const parsed = Number.parseInt(String(raw ?? ""), 10);
+          if (Number.isInteger(parsed)) fromIndex = parsed;
+        }
+        draggedReviewIndex = null;
+        if (fromIndex !== null) moveSelectedItem(fromIndex, absIndex);
+      });
+      card.addEventListener("dragend", () => {
+        draggedReviewIndex = null;
+        card.classList?.remove?.("is-dragging");
+        root?.querySelectorAll?.(".hj-gallery__card.is-drag-over")?.forEach?.((el) => el.classList?.remove?.("is-drag-over"));
+      });
+      card.append(reviewControls(item, absIndex));
       return card;
     }
     const controls = createElement(document, "div", "hj-gallery__card-actions");
@@ -1316,7 +1402,22 @@ export function createGalleryPanel({ document, onAction = () => {} } = {}) {
     batchSelect.value = batchFilter;
     if (reviewing) {
       header.append(createElement(document, "strong", "", "已选清单"),
-        createElement(document, "span", "hj-gallery__meta", "按清单顺序导出，同一素材只取首次出现的记录。移除不会删除原图。"));
+        createElement(document, "span", "hj-gallery__meta", "按清单顺序导出，支持拖拽卡片或一键排序。同一素材只取首次出现的记录，移除不会删除原图。"));
+      const sortBar = createElement(document, "div", "hj-gallery__review-sort");
+      sortBar.setAttribute("role", "group");
+      sortBar.setAttribute("aria-label", "已选清单快捷排序");
+      for (const [mode, label] of [
+        ["name", "按名称"],
+        ["newest", "按时间最新"],
+        ["oldest", "按时间最早"],
+        ["reverse", "反转顺序"]
+      ]) {
+        const btn = createButton(document, label, "hj-gallery__button hj-gallery__button--quiet", { "data-review-sort": mode });
+        btn.disabled = selectedIds.size < 2;
+        btn.addEventListener("click", () => sortSelectedItems(mode));
+        sortBar.append(btn);
+      }
+      header.append(sortBar);
     } else header.append(filters);
 
     const layoutControls = createElement(document, "div", "hj-gallery__layout-controls");

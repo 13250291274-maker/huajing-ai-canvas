@@ -1280,3 +1280,44 @@
 #jsb-workbench .hj-gallery__viewer-toolbar [data-gallery-viewer-favorite][data-state="complete"] {
   color: #86e0cd;
 }
+
+/* 3.8.0 本机清单管理、已选视图拖拽排序与客户选片快捷栏 */
+#jsb-workbench .hj-gallery__lists-manage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 0 100%;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line-1);
+}
+#jsb-workbench .hj-gallery__review-sort {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+#jsb-workbench .hj-gallery__card[draggable="true"] {
+  cursor: grab;
+}
+#jsb-workbench .hj-gallery__card.is-dragging {
+  opacity: 0.55;
+  cursor: grabbing;
+}
+#jsb-workbench .hj-gallery__card.is-drag-over {
+  outline: 2px dashed var(--hj-accent);
+  outline-offset: 2px;
+}
+#jsb-workbench .hj-proof__code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#jsb-workbench .hj-proof__code-row .wb-input {
+  flex: 1 1 auto;
+}
+#jsb-workbench .hj-proof__code-row .hj-gallery__button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
