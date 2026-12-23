@@ -1,6 +1,9 @@
 (function installZipExportPolicy(global) {
   "use strict";
 
+  const NAMING_TEMPLATES = Object.freeze(["summary", "project", "serial"]);
+  const ORIENTATION_FILTERS = Object.freeze(["all", "portrait", "landscape", "square"]);
+
   const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
     let value = index;
     for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
@@ -123,11 +126,96 @@
     return output;
   }
 
-  function buildEntryNames(nodes) {
-    const names = (Array.isArray(nodes) ? nodes : []).map((node, position) => {
+  function classifyOrientation(width, height) {
+    const w = Number(width) || 0;
+    const h = Number(height) || 0;
+    if (w <= 0 || h <= 0) return "unknown";
+    const ratio = w / h;
+    if (Math.abs(ratio - 1) <= 0.03) return "square";
+    return h > w ? "portrait" : "landscape";
+  }
+
+  function orientationLabel(orientation) {
+    return {
+      portrait: "竖图",
+      landscape: "横图",
+      square: "方图",
+      unknown: "未知"
+    }[orientation] || "未知";
+  }
+
+  function filterResultEntries(entries, options = {}) {
+    const source = Array.isArray(entries) ? entries : [];
+    const orientation = ORIENTATION_FILTERS.includes(options.orientation) ? options.orientation : "all";
+    const minShortSide = Math.max(0, Math.trunc(Number(options.minShortSide) || 0));
+    const dedupeBySrc = options.dedupeBySrc !== false;
+
+    const seenSrc = new Set();
+    const deduped = [];
+    for (const entry of source) {
+      if (!entry) continue;
+      const src = String(entry.src || "");
+      if (dedupeBySrc && src) {
+        if (seenSrc.has(src)) continue;
+        seenSrc.add(src);
+      }
+      deduped.push(entry);
+    }
+
+    const stats = { total: deduped.length, portrait: 0, landscape: 0, square: 0, unknown: 0 };
+    const matched = [];
+    for (const entry of deduped) {
+      const w = Math.max(0, Math.round(Number(entry.width) || 0));
+      const h = Math.max(0, Math.round(Number(entry.height) || 0));
+      const orient = classifyOrientation(w, h);
+      stats[orient] = (stats[orient] || 0) + 1;
+
+      if (orientation !== "all" && orient !== orientation) continue;
+      if (minShortSide > 0) {
+        const shortSide = Math.min(w, h);
+        if (shortSide <= 0 || shortSide < minShortSide) continue;
+      }
+      matched.push(entry);
+    }
+
+    return {
+      matched,
+      excludedCount: Math.max(0, deduped.length - matched.length),
+      stats
+    };
+  }
+
+  function buildEntryNames(nodes, options = {}) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const template = NAMING_TEMPLATES.includes(options?.namingTemplate) ? options.namingTemplate : "summary";
+    const hasCustomStart = Number.isSafeInteger(options?.startIndex) && options.startIndex >= 1;
+    const startIndex = hasCustomStart ? options.startIndex : 1;
+    const maxSerial = hasCustomStart
+      ? startIndex + Math.max(0, list.length - 1)
+      : Math.max(list.length, ...list.map((n, pos) => {
+        const raw = Number(n?.index);
+        return Number.isFinite(raw) ? Math.max(1, Math.trunc(raw) + 1) : pos + 1;
+      }));
+    const padWidth = Math.max(2, String(Math.max(1, maxSerial)).length);
+    const projectPrefix = sanitizeFilename(
+      Array.from(String(options?.projectName || "").replace(/\s+/g, " ").trim()).slice(0, 24).join(""),
+      "画境成品"
+    );
+
+    const names = list.map((node, position) => {
       const rawIndex = Number(node?.index);
-      const serial = Number.isFinite(rawIndex) ? Math.max(1, Math.trunc(rawIndex) + 1) : position + 1;
-      const number = String(serial).padStart(2, "0");
+      const serial = hasCustomStart
+        ? startIndex + position
+        : (Number.isFinite(rawIndex) ? Math.max(1, Math.trunc(rawIndex) + 1) : position + 1);
+      const number = String(serial).padStart(padWidth, "0");
+
+      if (template === "serial") {
+        return number;
+      }
+      if (template === "project") {
+        return sanitizeFilename(`${projectPrefix}-${number}`, `画境成品-${number}`);
+      }
+
       const prompt = String(node?.prompt || node?.title || "未命名").replace(/\s+/g, " ").trim();
       const summary = sanitizeFilename(Array.from(prompt).slice(0, 24).join(""), "未命名");
       const width = Math.max(0, Math.round(Number(node?.width) || 0));
@@ -137,7 +225,65 @@
     return dedupeNames(names);
   }
 
-  const api = { crc32, sanitizeFilename, dedupeNames, buildZip, buildEntryNames };
+  function escapeCsvCell(value) {
+    const text = String(value ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    if (/[",\n]/.test(text)) {
+      return `"${text.replace(/"/g, '""')}"`;
+    }
+    return text;
+  }
+
+  function buildManifestCsv(records) {
+    const header = ["序号", "导出文件名", "原节点标题", "宽(px)", "高(px)", "画幅方向", "提示词"];
+    const lines = [header.map(escapeCsvCell).join(",")];
+    const list = Array.isArray(records) ? records : [];
+    list.forEach((record, index) => {
+      const w = Math.max(0, Math.round(Number(record?.width) || 0));
+      const h = Math.max(0, Math.round(Number(record?.height) || 0));
+      const orient = orientationLabel(classifyOrientation(w, h));
+      const row = [
+        index + 1,
+        String(record?.fileName || ""),
+        String(record?.title || ""),
+        w,
+        h,
+        orient,
+        String(record?.prompt || "")
+      ];
+      lines.push(row.map(escapeCsvCell).join(","));
+    });
+    return `\uFEFF${lines.join("\r\n")}\r\n`;
+  }
+
+  function buildZipFilename(options = {}) {
+    const parts = ["画境结果"];
+    const rawProject = String(options.projectName || "").replace(/\s+/g, " ").trim();
+    if (rawProject) {
+      parts.push(sanitizeFilename(Array.from(rawProject).slice(0, 24).join(""), ""));
+    }
+    if (options.selectedOnly) parts.push("已选");
+    const count = Math.max(0, Math.trunc(Number(options.count) || 0));
+    if (count > 0) parts.push(`${count}张`);
+    const ts = String(options.timestamp || "").trim();
+    if (ts) parts.push(ts);
+    const stem = sanitizeFilename(parts.filter(Boolean).join("-"), "画境结果");
+    return `${stem}.zip`;
+  }
+
+  const api = {
+    NAMING_TEMPLATES,
+    ORIENTATION_FILTERS,
+    crc32,
+    sanitizeFilename,
+    dedupeNames,
+    buildZip,
+    buildEntryNames,
+    classifyOrientation,
+    orientationLabel,
+    filterResultEntries,
+    buildManifestCsv,
+    buildZipFilename
+  };
   global.__jsbZipExportPolicy = api;
   if (typeof module === "object" && module.exports) module.exports = api;
 })(globalThis);

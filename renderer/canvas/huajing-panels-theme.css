@@ -3,7 +3,7 @@
   .jsb-dock-panel, .material-library, .jsb-slice-panel, .jsb-slice-result-picker,
   .jsb-cockpit, .jsb-fleet-panel, .jsb-stats-dialog, .jsb-cmdk, .jsb-gallery,
   .jsb-batchcreate-panel, .jsb-pl-mask, .jsb-aspect-variant-dialog,
-  #jsb-prompt-enhancer-modal
+  .jsb-zip-dialog, #jsb-prompt-enhancer-modal
 ) {
   --sh-glow: 0 6px 18px rgba(0, 0, 0, .24);
   --shadow-island: 0 18px 48px rgba(0, 0, 0, .42), 0 2px 8px rgba(0, 0, 0, .24);
@@ -605,10 +605,350 @@
   .jsb-slice-result-picker *, .jsb-cockpit *, .jsb-fleet-panel *,
   .jsb-stats-dialog *, .jsb-cmdk *, .jsb-gallery *,
   .jsb-batchcreate-panel *, .jsb-pl-mask *, .jsb-aspect-variant-dialog *,
-  #jsb-prompt-enhancer-modal * {
+  .jsb-zip-dialog *, #jsb-prompt-enhancer-modal * {
     animation-duration: .01ms !important;
     transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }
 }
 
+/* ============================================================
+   3.10.0: 批量建任务「变量矩阵裂变」与画布「ZIP 交付打包弹窗」样式
+   ============================================================ */
+.jsb-batchcreate-matrix {
+  flex: 0 0 auto;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  border-radius: var(--r-2, 10px);
+  background: var(--bg-2, rgba(255, 255, 255, 0.03));
+  margin: 4px 0 10px;
+  overflow: hidden;
+}
+
+.jsb-batchcreate-matrix__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.jsb-batchcreate-matrix__summary::-webkit-details-marker {
+  display: none;
+}
+
+.jsb-batchcreate-matrix__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1, #f3f3f4);
+}
+
+.jsb-batchcreate-matrix__sub {
+  font-size: 12px;
+  color: var(--text-2, #a8a8b2);
+}
+
+.jsb-batchcreate-matrix__body {
+  display: grid;
+  gap: 10px;
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--line-1, rgba(255, 255, 255, 0.08));
+}
+
+.jsb-batchcreate-matrix__presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+}
+
+.jsb-batchcreate-matrix__label {
+  font-size: 12px;
+  color: var(--text-2, #b8b8bb);
+}
+
+.jsb-batchcreate-matrix__preset-btn,
+.jsb-batchcreate-matrix__chip,
+.jsb-batchcreate-matrix__btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--text-1, #f3f3f4);
+  background: var(--bg-1, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.jsb-batchcreate-matrix__preset-btn:hover,
+.jsb-batchcreate-matrix__chip:hover,
+.jsb-batchcreate-matrix__btn:hover:not(:disabled) {
+  border-color: var(--accent, #e8e8ea);
+}
+
+.jsb-batchcreate-matrix__chip.is-active,
+.jsb-batchcreate-matrix__btn--primary {
+  color: var(--accent-text, #141416);
+  background: var(--accent, #e8e8ea);
+  border-color: var(--accent, #e8e8ea);
+  font-weight: 600;
+}
+
+.jsb-batchcreate-matrix__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.jsb-batchcreate-matrix__template {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-1, #f3f3f4);
+  background: var(--bg-0, rgba(0, 0, 0, 0.25));
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  border-radius: 8px;
+  resize: vertical;
+}
+
+.jsb-batchcreate-matrix__vars {
+  display: grid;
+  gap: 6px;
+}
+
+.jsb-batchcreate-matrix__empty {
+  font-size: 12px;
+  color: var(--text-2, #9a9aa4);
+}
+
+.jsb-batchcreate-matrix__var-row {
+  display: grid;
+  grid-template-columns: minmax(84px, auto) 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.jsb-batchcreate-matrix__var-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1, #f3f3f4);
+  white-space: nowrap;
+}
+
+.jsb-batchcreate-matrix__var-input {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+  color: var(--text-1, #f3f3f4);
+  background: var(--bg-0, rgba(0, 0, 0, 0.25));
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  border-radius: 7px;
+}
+
+.jsb-batchcreate-matrix__controls {
+  display: grid;
+  grid-template-columns: minmax(170px, 210px) 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.jsb-batchcreate-matrix__ratios {
+  display: grid;
+  gap: 6px;
+}
+
+.jsb-batchcreate-matrix__ratio-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.jsb-batchcreate-matrix__status {
+  font-size: 12px;
+  color: var(--text-2, #b8b8bb);
+}
+
+.jsb-batchcreate-matrix__status[data-state="warning"] {
+  color: #f5b942;
+}
+
+.jsb-batchcreate-matrix__status[data-state="ready"] {
+  color: #6ee7b7;
+}
+
+.jsb-batchcreate-matrix__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ZIP 交付打包弹窗 */
+.jsb-zip-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 10020;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--bg-scrim, rgba(0, 0, 0, 0.64));
+  backdrop-filter: blur(4px);
+}
+
+.jsb-zip-dialog__card {
+  width: min(500px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  display: grid;
+  gap: 14px;
+  padding: 18px 20px;
+  color: var(--text-1, #f3f3f4);
+  background: var(--panel-surface, var(--bg-1, #15161a));
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.16));
+  border-radius: var(--r-3, 14px);
+  box-shadow: var(--sh-3, 0 20px 60px rgba(0, 0, 0, 0.5));
+}
+
+.jsb-zip-dialog__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.jsb-zip-dialog__heading {
+  display: grid;
+  gap: 3px;
+}
+
+.jsb-zip-dialog__title {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.jsb-zip-dialog__sub {
+  font-size: 12px;
+  color: var(--text-2, #a8a8b2);
+}
+
+.jsb-zip-dialog__close {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.14));
+  background: transparent;
+  color: var(--text-1, #f3f3f4);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.jsb-zip-dialog__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.jsb-zip-dialog__field {
+  display: grid;
+  gap: 5px;
+}
+
+.jsb-zip-dialog__label {
+  font-size: 12px;
+  color: var(--text-2, #b8b8bb);
+}
+
+.jsb-zip-dialog__select {
+  height: 34px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-1, #f3f3f4);
+  background: var(--bg-0, #0c0d10);
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.16));
+  border-radius: 8px;
+}
+
+.jsb-zip-dialog__check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-1, #e6e6eb);
+  cursor: pointer;
+}
+
+.jsb-zip-dialog__preview {
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-line;
+  color: var(--text-2, #c8c8d2);
+  background: var(--bg-0, rgba(0, 0, 0, 0.28));
+  border: 1px solid var(--line-1, rgba(255, 255, 255, 0.09));
+  border-radius: 8px;
+}
+
+.jsb-zip-dialog__progress-wrap {
+  display: grid;
+  gap: 6px;
+}
+
+.jsb-zip-dialog__progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--line-2, rgba(255, 255, 255, 0.14));
+  overflow: hidden;
+}
+
+.jsb-zip-dialog__progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent, #e8e8ea);
+  transition: width 160ms ease;
+}
+
+.jsb-zip-dialog__progress-text {
+  font-size: 12px;
+  color: var(--text-2, #b8b8bb);
+}
+
+.jsb-zip-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.jsb-zip-dialog__btn {
+  height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+  color: var(--text-1, #f3f3f4);
+  background: var(--bg-2, #22232a);
+  border: 1px solid var(--line-2, rgba(255, 255, 255, 0.16));
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.jsb-zip-dialog__btn--primary {
+  color: var(--accent-text, #141416);
+  background: var(--accent, #e8e8ea);
+  border-color: var(--accent, #e8e8ea);
+  font-weight: 650;
+}
+
+.jsb-zip-dialog__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .jsb-batchcreate-matrix__controls,
+  .jsb-zip-dialog__grid {
+    grid-template-columns: 1fr;
+  }
+}

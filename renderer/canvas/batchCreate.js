@@ -767,6 +767,213 @@
     return true;
   }
 
+  const MATRIX_RATIO_CHOICES = ["auto", "1:1", "3:4", "4:3", "4:5", "9:16", "16:9", "21:9"];
+
+  function buildMatrixSection(panel, currentPolicy, listInput) {
+    if (typeof currentPolicy.expandVariableMatrix !== "function") return null;
+    const section = make("details", "jsb-batchcreate-matrix");
+    section.dataset.jsbMatrixSection = "1";
+    const summaryBar = make("summary", "jsb-batchcreate-matrix__summary");
+    summaryBar.append(
+      make("strong", "jsb-batchcreate-matrix__title", "⚡ 变量矩阵裂变"),
+      make("span", "jsb-batchcreate-matrix__sub", "1 套模板自动展开多口味 / 多场景 / 多尺寸，一键填入下方清单")
+    );
+    const body = make("div", "jsb-batchcreate-matrix__body");
+
+    const state = {
+      template: "",
+      mode: "cartesian",
+      varValues: Object.create(null),
+      ratios: new Set(["auto"])
+    };
+
+    const presetsRow = make("div", "jsb-batchcreate-matrix__presets");
+    presetsRow.append(make("span", "jsb-batchcreate-matrix__label", "电商高频预设："));
+    const presets = Array.isArray(currentPolicy.MATRIX_PRESETS) ? currentPolicy.MATRIX_PRESETS : [];
+
+    const templateLabel = make("label", "jsb-batchcreate-option jsb-batchcreate-option--stack", "提示词模板（使用【变量】或 {{变量}} 标记变化项）");
+    const templateInput = make("textarea", "jsb-batchcreate-matrix__template");
+    templateInput.dataset.jsbMatrixTemplate = "1";
+    templateInput.rows = 2;
+    templateInput.placeholder = "例如：【产品】商业棚拍主图，【口味】版本，柔光高级质感";
+    templateInput.setAttribute("aria-label", "变量矩阵提示词模板");
+    templateLabel.append(templateInput);
+
+    const varsContainer = make("div", "jsb-batchcreate-matrix__vars");
+    varsContainer.dataset.jsbMatrixVars = "1";
+
+    const controlsRow = make("div", "jsb-batchcreate-matrix__controls");
+    const modeLabel = make("label", "jsb-batchcreate-option jsb-batchcreate-option--stack", "展开方式");
+    const modeSelect = make("select", "jsb-batchcreate-matrix__mode");
+    modeSelect.dataset.jsbMatrixMode = "1";
+    modeSelect.setAttribute("aria-label", "变量矩阵展开方式");
+    [
+      ["cartesian", "全组合展开（笛卡尔积）"],
+      ["zip", "按行一一配对（逐项对应）"]
+    ].forEach(([val, label]) => {
+      const opt = make("option", "", label);
+      opt.value = val;
+      modeSelect.append(opt);
+    });
+    modeLabel.append(modeSelect);
+
+    const ratioBox = make("div", "jsb-batchcreate-matrix__ratios");
+    ratioBox.append(make("span", "jsb-batchcreate-matrix__label", "同步裂变比例（可多选）"));
+    const ratioChipsWrap = make("div", "jsb-batchcreate-matrix__ratio-chips");
+    const ratioButtons = new Map();
+    MATRIX_RATIO_CHOICES.forEach((ratioVal) => {
+      const chip = make("button", "jsb-batchcreate-matrix__chip", ratioVal === "auto" ? "自适应" : ratioVal);
+      chip.type = "button";
+      chip.dataset.jsbMatrixRatio = ratioVal;
+      chip.setAttribute("aria-pressed", ratioVal === "auto" ? "true" : "false");
+      chip.addEventListener("click", () => {
+        if (ratioVal === "auto") {
+          state.ratios = new Set(["auto"]);
+        } else {
+          state.ratios.delete("auto");
+          if (state.ratios.has(ratioVal)) state.ratios.delete(ratioVal);
+          else state.ratios.add(ratioVal);
+          if (!state.ratios.size) state.ratios.add("auto");
+        }
+        syncRatioChips();
+        refreshMatrixStatus();
+      });
+      ratioButtons.set(ratioVal, chip);
+      ratioChipsWrap.append(chip);
+    });
+    ratioBox.append(ratioChipsWrap);
+    controlsRow.append(modeLabel, ratioBox);
+
+    const statusLine = make("div", "jsb-batchcreate-matrix__status", "输入含【变量】的模板或点击上方预设即可自动计算组合");
+    statusLine.dataset.jsbMatrixStatus = "1";
+
+    const actionRow = make("div", "jsb-batchcreate-matrix__actions");
+    const replaceBtn = make("button", "jsb-batchcreate-matrix__btn jsb-batchcreate-matrix__btn--primary", "覆盖填充到清单");
+    replaceBtn.type = "button";
+    replaceBtn.dataset.jsbMatrixApply = "replace";
+    const appendBtn = make("button", "jsb-batchcreate-matrix__btn", "追加到清单");
+    appendBtn.type = "button";
+    appendBtn.dataset.jsbMatrixApply = "append";
+    actionRow.append(replaceBtn, appendBtn);
+
+    function syncRatioChips() {
+      ratioButtons.forEach((btn, val) => {
+        const active = state.ratios.has(val);
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
+
+    function computeResult() {
+      return currentPolicy.expandVariableMatrix({
+        template: state.template,
+        variables: state.varValues,
+        ratios: [...state.ratios],
+        mode: state.mode,
+        maxEntries: currentPolicy.MAX_BATCH_SIZE
+      });
+    }
+
+    function refreshMatrixStatus() {
+      const result = computeResult();
+      const hasEntries = result.entries.length > 0;
+      replaceBtn.disabled = !hasEntries;
+      appendBtn.disabled = !hasEntries;
+      if (!state.template.trim()) {
+        statusLine.textContent = "输入含【变量】的模板或点击上方预设即可自动计算组合";
+        statusLine.dataset.state = "idle";
+        return;
+      }
+      const parts = [`预计生成 ${result.entries.length} 条任务`];
+      if (result.truncated) parts.push(`原组合 ${result.totalCombinations} 条，已截断至上限 ${currentPolicy.MAX_BATCH_SIZE} 条`);
+      if (result.warnings.length && !result.truncated) parts.push(result.warnings[0]);
+      statusLine.textContent = parts.join(" · ");
+      statusLine.dataset.state = result.truncated || result.missingVariables.length ? "warning" : "ready";
+    }
+
+    function renderVarInputs() {
+      const names = currentPolicy.extractTemplateVariables(state.template);
+      varsContainer.replaceChildren();
+      if (!names.length) {
+        varsContainer.append(make("div", "jsb-batchcreate-matrix__empty", "未检测到【变量】占位符（也可直接多选比例做一图多尺寸裂变）"));
+        return;
+      }
+      names.forEach((name) => {
+        const row = make("label", "jsb-batchcreate-matrix__var-row");
+        row.append(make("span", "jsb-batchcreate-matrix__var-name", `【${name}】`));
+        const input = make("input", "jsb-batchcreate-matrix__var-input");
+        input.type = "text";
+        input.dataset.jsbMatrixVar = name;
+        input.value = state.varValues[name] || "";
+        input.placeholder = `用逗号或顿号分隔多个“${name}”，例：选项A, 选项B`;
+        input.setAttribute("aria-label", `变量 ${name} 的候选值`);
+        input.addEventListener("input", () => {
+          state.varValues[name] = input.value;
+          refreshMatrixStatus();
+        });
+        row.append(input);
+        varsContainer.append(row);
+      });
+    }
+
+    function applyToBatchList(mode) {
+      const result = computeResult();
+      if (!result.entries.length) {
+        toast("请先填写模板后再生成清单", "warning");
+        return;
+      }
+      const existing = listInput.value.trim();
+      const nextText = mode === "append" && existing ? `${existing}\n${result.text}` : result.text;
+      listInput.value = nextText;
+      if (state.ratios.size > 1 || (state.ratios.size === 1 && !state.ratios.has("auto"))) {
+        const unifiedSelect = panel.querySelector("[data-jsb-batchcreate-unified]");
+        if (unifiedSelect && unifiedSelect.value) unifiedSelect.value = "";
+      }
+      updatePreview(panel);
+      scheduleDraftSave(panel);
+      toast(`已${mode === "append" ? "追加" : "填充"} ${result.entries.length} 条矩阵任务到清单`, result.truncated ? "warning" : "success");
+    }
+
+    presets.forEach((preset) => {
+      const btn = make("button", "jsb-batchcreate-matrix__preset-btn", preset.name);
+      btn.type = "button";
+      btn.title = preset.description || preset.name;
+      btn.dataset.jsbMatrixPreset = preset.id;
+      btn.addEventListener("click", () => {
+        state.template = preset.template || "";
+        state.mode = preset.mode === "zip" ? "zip" : "cartesian";
+        state.varValues = Object.assign(Object.create(null), preset.variables || {});
+        state.ratios = new Set(Array.isArray(preset.ratios) && preset.ratios.length ? preset.ratios : ["auto"]);
+        templateInput.value = state.template;
+        modeSelect.value = state.mode;
+        syncRatioChips();
+        renderVarInputs();
+        refreshMatrixStatus();
+      });
+      presetsRow.append(btn);
+    });
+
+    templateInput.addEventListener("input", () => {
+      state.template = templateInput.value;
+      renderVarInputs();
+      refreshMatrixStatus();
+    });
+    modeSelect.addEventListener("change", () => {
+      state.mode = modeSelect.value === "zip" ? "zip" : "cartesian";
+      refreshMatrixStatus();
+    });
+    replaceBtn.addEventListener("click", () => applyToBatchList("replace"));
+    appendBtn.addEventListener("click", () => applyToBatchList("append"));
+
+    syncRatioChips();
+    renderVarInputs();
+    refreshMatrixStatus();
+
+    body.append(presetsRow, templateLabel, varsContainer, controlsRow, statusLine, actionRow);
+    section.append(summaryBar, body);
+    return section;
+  }
+
   function createPanel() {
     const currentPolicy = policy();
     if (!currentPolicy) return null;
@@ -927,7 +1134,9 @@
     start.addEventListener("click", () => void startCreation(panel));
     footer.append(progress, start);
 
-    card.append(header, sequential, inputLabel, summary, preview, options, result, footer);
+    const matrixSection = buildMatrixSection(panel, currentPolicy, input);
+    if (matrixSection) card.append(header, sequential, matrixSection, inputLabel, summary, preview, options, result, footer);
+    else card.append(header, sequential, inputLabel, summary, preview, options, result, footer);
     panel.append(card);
     input.addEventListener("input", () => updatePreview(panel));
     unified.addEventListener("change", () => updatePreview(panel));
@@ -991,6 +1200,7 @@
     }
   }
 
+  globalThis.__jsbBatchCreate = { openPanel, closePanel };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
   else init();
 })();
