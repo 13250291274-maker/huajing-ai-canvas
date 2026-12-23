@@ -211,10 +211,43 @@
 .jsb-slice-panel__field, .jsb-slice-panel__check { color: var(--panel-muted) !important; }
 
 .jsb-slice-panel__status, .jsb-slice-panel__check--ai,
-.jsb-slice-panel__manual-assignments {
+.jsb-slice-panel__manual-assignments,
+.jsb-slice-panel__manual-grid,
+.jsb-slice-panel__seam-group {
   background: var(--panel-raised) !important;
   border: 1px solid var(--panel-border) !important;
   border-radius: 9px;
+}
+
+.jsb-slice-panel__tile-card {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-control) !important;
+  border-color: var(--panel-border) !important;
+}
+
+.jsb-slice-panel__chip,
+.jsb-slice-panel__tab:not(.is-active) {
+  color: var(--text-1, #edf0f5) !important;
+  background: var(--panel-control) !important;
+  border-color: var(--panel-border) !important;
+}
+
+.jsb-slice-panel__tab.is-active {
+  color: var(--accent-text, #12161b) !important;
+  background: var(--accent, #91b8ff) !important;
+  border-color: var(--accent, #91b8ff) !important;
+}
+
+.jsb-slice-panel__section-label,
+.jsb-slice-panel__guide-check,
+.jsb-slice-panel__inline-num,
+.jsb-slice-panel__preview-meta,
+.jsb-slice-panel__tile-meta {
+  color: var(--panel-muted) !important;
+}
+
+.jsb-slice-panel__tile-card.is-warn .jsb-slice-panel__tile-meta {
+  color: #f6c467 !important;
 }
 
 .jsb-slice-panel__ai-hint { color: var(--panel-muted) !important; }

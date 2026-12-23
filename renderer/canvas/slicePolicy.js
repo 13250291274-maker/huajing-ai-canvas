@@ -3,6 +3,11 @@
 
   const MAX_GRID_SIZE = 10;
   const MAX_REFINEMENT_CELLS = 16;
+  const MAX_CANVAS_EDGE = 32767;
+  const MAX_CANVAS_PIXELS = 100000000;
+  const MAX_MANUAL_OVERLAP_PX = 256;
+  const MAX_SOFTEN_RADIUS = 24;
+  const ASPECT_WARNING_THRESHOLD_PCT = 3;
   const OUTPUT_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
   const REFINEMENT_OBJECTIVES = {
     general: "保守提升当前切片的清晰度与细节，避免过度锐化或改变原有质感。",
@@ -28,10 +33,167 @@
     return grid && grid.count <= MAX_REFINEMENT_CELLS ? grid : null;
   }
 
-  function planManualCompose({ rows, cols, images, assignments, allowMinorResize = false } = {}) {
+  function parseSliceCoordsFromTitle(title) {
+    const stem = baseName(String(title ?? "")).trim();
+    if (!stem) return null;
+    const valid = (rowText, colText) => {
+      const row = Number(rowText);
+      const col = Number(colText);
+      if (!Number.isInteger(row) || !Number.isInteger(col)) return null;
+      if (row < 1 || row > MAX_GRID_SIZE || col < 1 || col > MAX_GRID_SIZE) return null;
+      return { row: row - 1, column: col - 1 };
+    };
+
+    const cnMatch = stem.match(/(?:第\s*(\d{1,2})\s*行\s*第?\s*(\d{1,2})\s*列|行\s*(\d{1,2})\s*列\s*(\d{1,2}))/);
+    if (cnMatch) return valid(cnMatch[1] || cnMatch[3], cnMatch[2] || cnMatch[4]);
+
+    const rcMatch = stem.match(/(?:^|[^a-z0-9])r(?:ow)?[\s_-]*(\d{1,2})[\s_-]*c(?:ol)?[\s_-]*(\d{1,2})(?:$|[^a-z0-9])/i);
+    if (rcMatch) return valid(rcMatch[1], rcMatch[2]);
+
+    let dashCandidate = null;
+    const dashRe = /(?:^|[^\d])(\d{1,2})-(\d{1,2})(?=$|[\s._\-()a-zA-Z\u4e00-\u9fa5])/g;
+    let match;
+    while ((match = dashRe.exec(stem)) !== null) {
+      const prefix = stem.slice(0, match.index + (match[0].length - match[1].length - match[2].length - 1));
+      if (/(?:^|[^\d])(?:19|20)\d{2}-$/.test(prefix)) continue;
+      const parsed = valid(match[1], match[2]);
+      if (parsed) dashCandidate = parsed;
+    }
+    if (dashCandidate) return dashCandidate;
+
+    const cleaned = stem.replace(/(?:[_\-\s]+(?:2x|3x|4x|hd|uhd|4k|8k|upscaled?|refined?|enhanced?|edit(?:ed)?|final|v\d+)|\s*\(\d+\))+$/gi, "");
+    const tailMatch = cleaned.match(/(?:^|[^\d])(\d{1,2})[_xX×](\d{1,2})$/);
+    if (tailMatch) {
+      const prefix = cleaned.slice(0, tailMatch.index);
+      if (!/(?:^|[^\d])(?:19|20)\d{2}$/.test(prefix)) return valid(tailMatch[1], tailMatch[2]);
+    }
+    return null;
+  }
+
+  function factorPairForCount(count) {
+    let best = null;
+    for (let rows = 1; rows <= MAX_GRID_SIZE; rows += 1) {
+      if (count % rows !== 0) continue;
+      const cols = count / rows;
+      if (cols < 1 || cols > MAX_GRID_SIZE) continue;
+      if (rows > cols) continue;
+      if (!best || (cols - rows) < (best.cols - best.rows)) best = { rows, cols };
+    }
+    if (best) return best;
+    const rows = Math.min(MAX_GRID_SIZE, Math.max(1, Math.floor(Math.sqrt(count))));
+    const cols = Math.min(MAX_GRID_SIZE, Math.max(1, Math.ceil(count / rows)));
+    return { rows, cols };
+  }
+
+  function clusterCanvasRows(images) {
+    const indexed = images.map((image, index) => ({
+      id: String(image?.id ?? "").trim(),
+      x: Number.isFinite(Number(image?.x)) ? Number(image.x) : 0,
+      y: Number.isFinite(Number(image?.y)) ? Number(image.y) : 0,
+      displayHeight: Number(image?.displayHeight) > 0 ? Number(image.displayHeight) : 0,
+      index
+    }));
+    const byY = [...indexed].sort((a, b) => a.y - b.y || a.x - b.x || a.index - b.index);
+    const minY = byY[0]?.y ?? 0;
+    const maxY = byY[byY.length - 1]?.y ?? 0;
+    const heights = byY.map((item) => item.displayHeight).filter((h) => h > 0).sort((a, b) => a - b);
+    let tolerance = 0;
+    if (heights.length) {
+      tolerance = Math.max(12, heights[Math.floor(heights.length / 2)] * 0.45);
+    } else if (maxY - minY > 10) {
+      tolerance = Math.min(48, Math.max(12, (maxY - minY) / Math.max(4, byY.length * 2)));
+    }
+    const bands = [];
+    for (const item of byY) {
+      const current = bands[bands.length - 1];
+      if (current && (item.y - current.anchorY) <= tolerance) {
+        current.items.push(item);
+      } else {
+        bands.push({ anchorY: item.y, items: [item] });
+      }
+    }
+    bands.forEach((band) => {
+      band.items.sort((a, b) => a.x - b.x || a.y - b.y || a.index - b.index);
+    });
+    return bands;
+  }
+
+  function orderManualComposeByCanvas(images, rows, cols) {
+    const grid = normalizeGrid(rows, cols);
+    if (!grid || !Array.isArray(images) || images.length !== grid.count) return null;
+    const bands = clusterCanvasRows(images);
+    const ordered = bands.flatMap((band) => band.items);
+    return ordered.map((item, index) => ({
+      id: item.id,
+      row: Math.floor(index / grid.cols),
+      column: index % grid.cols
+    }));
+  }
+
+  function inferManualComposeGrid(images) {
+    if (!Array.isArray(images) || images.length < 2) {
+      return { strategy: "canvas", matchedByFilename: false, rows: 1, cols: Math.max(1, images?.length || 1), assignments: [] };
+    }
+    const parsed = images.map((image) => ({
+      id: String(image?.id ?? "").trim(),
+      coords: parseSliceCoordsFromTitle(image?.title)
+    }));
+    if (parsed.every((item) => item.id && item.coords)) {
+      let maxRow = 0;
+      let maxCol = 0;
+      const seen = new Set();
+      let unique = true;
+      for (const item of parsed) {
+        const key = `${item.coords.row}:${item.coords.column}`;
+        if (seen.has(key)) { unique = false; break; }
+        seen.add(key);
+        if (item.coords.row + 1 > maxRow) maxRow = item.coords.row + 1;
+        if (item.coords.column + 1 > maxCol) maxCol = item.coords.column + 1;
+      }
+      if (unique && maxRow * maxCol === images.length && maxRow <= MAX_GRID_SIZE && maxCol <= MAX_GRID_SIZE) {
+        return {
+          strategy: "filename",
+          matchedByFilename: true,
+          rows: maxRow,
+          cols: maxCol,
+          assignments: parsed.map((item) => ({ id: item.id, row: item.coords.row, column: item.coords.column }))
+        };
+      }
+    }
+
+    const bands = clusterCanvasRows(images);
+    const bandRows = bands.length;
+    const bandCols = bands[0]?.items.length || 0;
+    if (bandRows >= 1 && bandRows <= MAX_GRID_SIZE && bandCols >= 1 && bandCols <= MAX_GRID_SIZE
+      && bandRows * bandCols === images.length
+      && bands.every((band) => band.items.length === bandCols)) {
+      const assignments = [];
+      bands.forEach((band, row) => {
+        band.items.forEach((item, column) => {
+          assignments.push({ id: item.id, row, column });
+        });
+      });
+      return { strategy: "canvas", matchedByFilename: false, rows: bandRows, cols: bandCols, assignments };
+    }
+
+    const fallback = factorPairForCount(images.length);
+    const ordered = bands.flatMap((band) => band.items);
+    return {
+      strategy: "canvas",
+      matchedByFilename: false,
+      rows: fallback.rows,
+      cols: fallback.cols,
+      assignments: fallback.rows * fallback.cols === images.length
+        ? ordered.map((item, index) => ({ id: item.id, row: Math.floor(index / fallback.cols), column: index % fallback.cols }))
+        : []
+    };
+  }
+
+  function planManualCompose({ rows, cols, images, assignments, allowMinorResize = false, scaleMode = "original" } = {}) {
     const grid = normalizeGrid(rows, cols);
     if (!grid) return { ok: false, reason: `网格行列必须是 1 到 ${MAX_GRID_SIZE} 的整数` };
     if (!Array.isArray(images) || images.length !== grid.count) return { ok: false, reason: `需要恰好 ${grid.count} 张图片` };
+    const normalizedScaleMode = scaleMode === "fit" ? "fit" : "original";
 
     const byId = new Map();
     const normalizedImages = [];
@@ -91,14 +253,49 @@
     for (let row = 0; row < grid.rows; row += 1) {
       rowOffsets[row] = row ? rowOffsets[row - 1] + rowHeights[row - 1] : 0;
     }
+    const totalWidth = columnWidths.reduce((total, width) => total + width, 0);
+    const totalHeight = rowHeights.reduce((total, height) => total + height, 0);
+    if (totalWidth > MAX_CANVAS_EDGE || totalHeight > MAX_CANVAS_EDGE || totalWidth * totalHeight > MAX_CANVAS_PIXELS) {
+      return { ok: false, reason: `合成尺寸超出安全上限（${totalWidth} × ${totalHeight}，单边最多 ${MAX_CANVAS_EDGE}px、总像素最多 1 亿）` };
+    }
+
     const resizeAdjustments = [];
+    const aspectWarnings = [];
     cells.forEach((cell) => {
       const image = byId.get(cell.id);
       const targetWidth = columnWidths[cell.column];
       const targetHeight = rowHeights[cell.row];
       const differenceWidth = Math.abs(targetWidth - image.width);
       const differenceHeight = Math.abs(targetHeight - image.height);
-      if ((differenceWidth || differenceHeight) && differenceWidth <= 4 && differenceHeight <= 4) {
+      const needsAdjustment = differenceWidth > 0 || differenceHeight > 0;
+      if (normalizedScaleMode === "fit") {
+        if (needsAdjustment) {
+          resizeAdjustments.push({
+            id: cell.id,
+            row: cell.row,
+            column: cell.column,
+            resultWidth: image.width,
+            resultHeight: image.height,
+            targetWidth,
+            targetHeight,
+            differenceWidth,
+            differenceHeight
+          });
+          const aspectDeltaPct = Math.round(Math.abs((targetWidth / targetHeight) / (image.width / image.height) - 1) * 1000) / 10;
+          if (aspectDeltaPct > ASPECT_WARNING_THRESHOLD_PCT) {
+            aspectWarnings.push({
+              id: cell.id,
+              row: cell.row,
+              column: cell.column,
+              resultWidth: image.width,
+              resultHeight: image.height,
+              targetWidth,
+              targetHeight,
+              aspectDeltaPct
+            });
+          }
+        }
+      } else if (needsAdjustment && differenceWidth <= 4 && differenceHeight <= 4) {
         resizeAdjustments.push({
           id: cell.id,
           row: cell.row,
@@ -117,18 +314,224 @@
       ok: true,
       rows: grid.rows,
       cols: grid.cols,
-      width: columnWidths.reduce((total, width) => total + width, 0),
-      height: rowHeights.reduce((total, height) => total + height, 0),
+      scaleMode: normalizedScaleMode,
+      width: totalWidth,
+      height: totalHeight,
       columnWidths,
       rowHeights,
-      requiresResizeConfirmation: resizeAdjustments.length > 0 && !allowMinorResize,
+      columnOffsets,
+      rowOffsets,
+      requiresResizeConfirmation: normalizedScaleMode === "original" && resizeAdjustments.length > 0 && !allowMinorResize,
       resizeAdjustments,
+      aspectWarnings,
       cells: cells.map((cell) => ({
         ...cell,
         x: columnOffsets[cell.column],
         y: rowOffsets[cell.row]
       })).sort((left, right) => left.row - right.row || left.column - right.column)
     };
+  }
+
+  function planManualOverlapLayout(plan, overlapPx) {
+    if (!plan?.ok || !Array.isArray(plan.cells) || !plan.cells.length) {
+      return { ok: false, reason: "手动拼接布局无效" };
+    }
+    const overlap = Number(overlapPx);
+    if (!Number.isInteger(overlap) || overlap < 1 || overlap > MAX_MANUAL_OVERLAP_PX) {
+      return { ok: false, reason: `重叠像素必须是 1 到 ${MAX_MANUAL_OVERLAP_PX} 的整数` };
+    }
+    const { rows, cols, columnWidths, rowHeights } = plan;
+    if (rows * cols < 2) {
+      return { ok: false, reason: "至少需要 2 格图片才能启用重叠像素羽化" };
+    }
+    let maxAllowed = MAX_MANUAL_OVERLAP_PX;
+    if (cols > 1) {
+      for (let c = 0; c < cols; c += 1) {
+        const edges = (c > 0 ? 1 : 0) + (c + 1 < cols ? 1 : 0);
+        maxAllowed = Math.min(maxAllowed, Math.floor((columnWidths[c] - 1) / edges));
+      }
+    }
+    if (rows > 1) {
+      for (let r = 0; r < rows; r += 1) {
+        const edges = (r > 0 ? 1 : 0) + (r + 1 < rows ? 1 : 0);
+        maxAllowed = Math.min(maxAllowed, Math.floor((rowHeights[r] - 1) / edges));
+      }
+    }
+    if (maxAllowed < 1) {
+      return { ok: false, reason: "当前图片尺寸过小，无法启用重叠像素羽化" };
+    }
+    if (overlap > maxAllowed) {
+      return { ok: false, reason: `重叠像素过大（当前网格最多支持 ${maxAllowed}px）` };
+    }
+
+    const columnOffsets = [];
+    const rowOffsets = [];
+    for (let c = 0; c < cols; c += 1) {
+      columnOffsets[c] = c ? columnOffsets[c - 1] + columnWidths[c - 1] - overlap : 0;
+    }
+    for (let r = 0; r < rows; r += 1) {
+      rowOffsets[r] = r ? rowOffsets[r - 1] + rowHeights[r - 1] - overlap : 0;
+    }
+    const width = columnWidths.reduce((sum, w) => sum + w, 0) - Math.max(0, cols - 1) * overlap;
+    const height = rowHeights.reduce((sum, h) => sum + h, 0) - Math.max(0, rows - 1) * overlap;
+    if (width < 1 || height < 1 || width > MAX_CANVAS_EDGE || height > MAX_CANVAS_EDGE || width * height > MAX_CANVAS_PIXELS) {
+      return { ok: false, reason: `重叠合成尺寸超出安全范围（${width} × ${height}）` };
+    }
+
+    const fit = plan.scaleMode === "fit";
+    const cells = plan.cells.map((cell) => {
+      const targetW = columnWidths[cell.column];
+      const targetH = rowHeights[cell.row];
+      return {
+        id: cell.id,
+        row: cell.row,
+        column: cell.column,
+        x: columnOffsets[cell.column],
+        y: rowOffsets[cell.row],
+        width: targetW,
+        height: targetH,
+        drawWidth: fit ? targetW : cell.width,
+        drawHeight: fit ? targetH : cell.height,
+        leftBand: cell.column > 0 ? overlap : 0,
+        topBand: cell.row > 0 ? overlap : 0,
+        rightBand: cell.column + 1 < cols ? overlap : 0
+      };
+    });
+
+    return { ok: true, rows, cols, overlapPx: overlap, width, height, columnOffsets, rowOffsets, cells };
+  }
+
+  function softenSeamBands(imageData, { columnOffsets = [], rowOffsets = [], radius = 6 } = {}) {
+    if (!imageData || !imageData.data || !imageData.width || !imageData.height) return imageData;
+    const { width, height, data } = imageData;
+    const r = Math.max(2, Math.min(MAX_SOFTEN_RADIUS, Math.round(Number(radius) || 6)));
+    const ramp = (t) => t * t * (3 - 2 * t);
+    const smooth1D = (arr, win) => {
+      const n = arr.length;
+      const out = new Float32Array(n);
+      let acc = 0;
+      let count = 0;
+      for (let i = 0; i < Math.min(win, n); i += 1) { acc += arr[i]; count += 1; }
+      for (let i = 0; i < n; i += 1) {
+        if (i + win < n) { acc += arr[i + win]; count += 1; }
+        if (i - win - 1 >= 0) { acc -= arr[i - win - 1]; count -= 1; }
+        out[i] = count > 0 ? acc / count : 0;
+      }
+      return out;
+    };
+
+    const verticalSeams = [...new Set((Array.isArray(columnOffsets) ? columnOffsets : []).slice(1))]
+      .filter((sx) => Number.isInteger(sx) && sx > 1 && sx < width - 1);
+    for (const sx of verticalSeams) {
+      const band = Math.min(r, sx, width - sx);
+      const sample = Math.min(3, band);
+      const win = Math.min(6, band);
+      const dr = new Float32Array(height);
+      const dg = new Float32Array(height);
+      const db = new Float32Array(height);
+      for (let y = 0; y < height; y += 1) {
+        let lr = 0, lg = 0, lb = 0, lc = 0;
+        let rr = 0, rg = 0, rb = 0, rc = 0;
+        for (let k = 0; k < sample; k += 1) {
+          const li = 4 * (y * width + (sx - 1 - k));
+          if (data[li + 3] > 0) { lr += data[li]; lg += data[li + 1]; lb += data[li + 2]; lc += 1; }
+          const ri = 4 * (y * width + (sx + k));
+          if (data[ri + 3] > 0) { rr += data[ri]; rg += data[ri + 1]; rb += data[ri + 2]; rc += 1; }
+        }
+        if (lc > 0 && rc > 0) {
+          dr[y] = (rr / rc) - (lr / lc);
+          dg[y] = (rg / rc) - (lg / lc);
+          db[y] = (rb / rc) - (lb / lc);
+        }
+      }
+      const sdr = smooth1D(dr, win);
+      const sdg = smooth1D(dg, win);
+      const sdb = smooth1D(db, win);
+      for (let y = 0; y < height; y += 1) {
+        const diffR = sdr[y], diffG = sdg[y], diffB = sdb[y];
+        for (let d = 0; d < band; d += 1) {
+          const factor = 0.5 * ramp(1 - (d + 0.5) / band);
+          const li = 4 * (y * width + (sx - 1 - d));
+          if (data[li + 3] > 0) {
+            data[li] = Math.max(0, Math.min(255, Math.round(data[li] + diffR * factor)));
+            data[li + 1] = Math.max(0, Math.min(255, Math.round(data[li + 1] + diffG * factor)));
+            data[li + 2] = Math.max(0, Math.min(255, Math.round(data[li + 2] + diffB * factor)));
+          }
+          const ri = 4 * (y * width + (sx + d));
+          if (data[ri + 3] > 0) {
+            data[ri] = Math.max(0, Math.min(255, Math.round(data[ri] - diffR * factor)));
+            data[ri + 1] = Math.max(0, Math.min(255, Math.round(data[ri + 1] - diffG * factor)));
+            data[ri + 2] = Math.max(0, Math.min(255, Math.round(data[ri + 2] - diffB * factor)));
+          }
+        }
+        const li0 = 4 * (y * width + (sx - 1));
+        const ri0 = 4 * (y * width + sx);
+        if (data[li0 + 3] > 0 && data[ri0 + 3] > 0) {
+          for (let c = 0; c < 3; c += 1) {
+            const lv = data[li0 + c], rv = data[ri0 + c];
+            data[li0 + c] = Math.round(lv * 0.78 + rv * 0.22);
+            data[ri0 + c] = Math.round(rv * 0.78 + lv * 0.22);
+          }
+        }
+      }
+    }
+
+    const horizontalSeams = [...new Set((Array.isArray(rowOffsets) ? rowOffsets : []).slice(1))]
+      .filter((sy) => Number.isInteger(sy) && sy > 1 && sy < height - 1);
+    for (const sy of horizontalSeams) {
+      const band = Math.min(r, sy, height - sy);
+      const sample = Math.min(3, band);
+      const win = Math.min(6, band);
+      const dr = new Float32Array(width);
+      const dg = new Float32Array(width);
+      const db = new Float32Array(width);
+      for (let x = 0; x < width; x += 1) {
+        let tr = 0, tg = 0, tb = 0, tc = 0;
+        let br = 0, bg = 0, bb = 0, bc = 0;
+        for (let k = 0; k < sample; k += 1) {
+          const ti = 4 * ((sy - 1 - k) * width + x);
+          if (data[ti + 3] > 0) { tr += data[ti]; tg += data[ti + 1]; tb += data[ti + 2]; tc += 1; }
+          const bi = 4 * ((sy + k) * width + x);
+          if (data[bi + 3] > 0) { br += data[bi]; bg += data[bi + 1]; bb += data[bi + 2]; bc += 1; }
+        }
+        if (tc > 0 && bc > 0) {
+          dr[x] = (br / bc) - (tr / tc);
+          dg[x] = (bg / bc) - (tg / tc);
+          db[x] = (bb / bc) - (tb / tc);
+        }
+      }
+      const sdr = smooth1D(dr, win);
+      const sdg = smooth1D(dg, win);
+      const sdb = smooth1D(db, win);
+      for (let x = 0; x < width; x += 1) {
+        const diffR = sdr[x], diffG = sdg[x], diffB = sdb[x];
+        for (let d = 0; d < band; d += 1) {
+          const factor = 0.5 * ramp(1 - (d + 0.5) / band);
+          const ti = 4 * ((sy - 1 - d) * width + x);
+          if (data[ti + 3] > 0) {
+            data[ti] = Math.max(0, Math.min(255, Math.round(data[ti] + diffR * factor)));
+            data[ti + 1] = Math.max(0, Math.min(255, Math.round(data[ti + 1] + diffG * factor)));
+            data[ti + 2] = Math.max(0, Math.min(255, Math.round(data[ti + 2] + diffB * factor)));
+          }
+          const bi = 4 * ((sy + d) * width + x);
+          if (data[bi + 3] > 0) {
+            data[bi] = Math.max(0, Math.min(255, Math.round(data[bi] - diffR * factor)));
+            data[bi + 1] = Math.max(0, Math.min(255, Math.round(data[bi + 1] - diffG * factor)));
+            data[bi + 2] = Math.max(0, Math.min(255, Math.round(data[bi + 2] - diffB * factor)));
+          }
+        }
+        const ti0 = 4 * ((sy - 1) * width + x);
+        const bi0 = 4 * (sy * width + x);
+        if (data[ti0 + 3] > 0 && data[bi0 + 3] > 0) {
+          for (let c = 0; c < 3; c += 1) {
+            const tv = data[ti0 + c], bv = data[bi0 + c];
+            data[ti0 + c] = Math.round(tv * 0.78 + bv * 0.22);
+            data[bi0 + c] = Math.round(bv * 0.78 + tv * 0.22);
+          }
+        }
+      }
+    }
+    return imageData;
   }
 
   function buildRefinementPrompt({ template, customText } = {}) {
@@ -527,9 +930,16 @@
 
   const api = {
     MAX_GRID_SIZE,
+    MAX_MANUAL_OVERLAP_PX,
+    MAX_SOFTEN_RADIUS,
     normalizeGrid,
     normalizeRefinementGrid,
+    parseSliceCoordsFromTitle,
+    orderManualComposeByCanvas,
+    inferManualComposeGrid,
     planManualCompose,
+    planManualOverlapLayout,
+    softenSeamBands,
     buildRefinementPrompt,
     buildStitchLayout,
     overlapPadding, overlapCrop, buildOverlapLayout, blendOverlapStrip, drawOverlapTile,

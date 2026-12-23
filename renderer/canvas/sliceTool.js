@@ -89,6 +89,7 @@
       title: readImageName(image, node),
       width: Math.round(Number(image.naturalWidth) || Number(image.width) || 0),
       height: Math.round(Number(image.naturalHeight) || Number(image.height) || 0),
+      displayHeight: Math.round(Number(rect.height) || 0),
       x: Number(rect.left) || 0,
       y: Number(rect.top) || 0,
       id: nodeKey(node)
@@ -245,27 +246,45 @@
     }
   }
 
-  async function renderManualCompose(sources, rows, cols, assignments, signal) {
+  async function renderManualCompose(sources, rows, cols, assignments, signal, options = null) {
     const policy = global.__jsbSlicePolicy;
     if (!policy?.planManualCompose) throw new Error("手动拼接布局策略不可用");
+    const opts = options && typeof options === "object" ? options : null;
+    const scaleMode = opts?.scaleMode === "fit" ? "fit" : "original";
+    const seamMode = opts && ["none", "soften", "overlap"].includes(opts.seamMode) ? opts.seamMode : "none";
+    const softenRadius = Math.max(2, Math.min(24, Math.round(Number(opts?.softenRadius) || 6)));
+    const overlapPx = Math.round(Number(opts?.overlapPx) || 32);
+    const predecodedById = opts?.predecodedById instanceof Map ? opts.predecodedById : null;
+    const suffixLabel = typeof opts?.suffixLabel === "string" && opts.suffixLabel.trim() ? opts.suffixLabel.trim() : "";
     const decodedById = new Map();
+    const ownedDecoded = [];
     try {
       const images = [];
       for (const source of sources) {
         throwIfAborted(signal);
-        const blob = await readSourceBlob(source.src, signal);
-        const decoded = await decodeImage(blob);
+        let decoded = predecodedById?.get(source.id) || null;
+        if (!decoded) {
+          const blob = await readSourceBlob(source.src, signal);
+          decoded = await decodeImage(blob);
+          ownedDecoded.push(decoded);
+        }
         const width = Math.round(Number(decoded.width) || Number(decoded.naturalWidth) || 0);
         const height = Math.round(Number(decoded.height) || Number(decoded.naturalHeight) || 0);
         if (!source.id || !width || !height || width !== source.width || height !== source.height) {
-          decoded?.close?.();
           throw new Error("图片解码尺寸无效或已变化，请重新选择图片");
         }
         decodedById.set(source.id, decoded);
         images.push({ id: source.id, x: source.x, y: source.y, width, height });
       }
       throwIfAborted(signal);
-      let plan = policy.planManualCompose({ rows, cols, images, assignments });
+      let plan = policy.planManualCompose({
+        rows,
+        cols,
+        images,
+        assignments,
+        scaleMode,
+        allowMinorResize: Boolean(opts?.allowMinorResize)
+      });
       if (!plan.ok) throw new Error(plan.reason || "图片网格不完整");
       if (plan.requiresResizeConfirmation) {
         const adjustmentSummary = plan.resizeAdjustments.map((adjustment) =>
@@ -273,37 +292,109 @@
         ).join("\n");
         const prompt = `以下图片与目标格的宽、高差异都不超过 4px。确认后只对清单中的图片轻微拉伸至目标格尺寸；超出 4px 的图片仍按原尺寸左上对齐，空白区域保持透明，原图节点保留。\n\n${adjustmentSummary}\n\n是否继续手动拼接？`;
         if (typeof global.confirm !== "function" || global.confirm(prompt) !== true) return null;
-        plan = policy.planManualCompose({ rows, cols, images, assignments, allowMinorResize: true });
+        plan = policy.planManualCompose({ rows, cols, images, assignments, scaleMode, allowMinorResize: true });
         if (!plan.ok) throw new Error(plan.reason || "图片网格不完整");
       }
+
       const resizeIds = new Set(plan.resizeAdjustments.map((adjustment) => adjustment.id));
       const canvas = global.document.createElement("canvas");
-      canvas.width = plan.width;
-      canvas.height = plan.height;
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error("当前浏览器不支持 Canvas 拼接");
-      context.clearRect(0, 0, plan.width, plan.height);
-      for (const cell of plan.cells) {
-        throwIfAborted(signal);
-        if (resizeIds.has(cell.id)) {
-          context.drawImage(decodedById.get(cell.id), cell.x, cell.y, plan.columnWidths[cell.column], plan.rowHeights[cell.row]);
-        } else {
-          context.drawImage(decodedById.get(cell.id), cell.x, cell.y);
+      let outWidth = plan.width;
+      let outHeight = plan.height;
+
+      if (seamMode === "overlap") {
+        if (!policy.planManualOverlapLayout || !policy.blendOverlapStrip) {
+          throw new Error("重叠像素羽化策略不可用");
+        }
+        const overlapPlan = policy.planManualOverlapLayout(plan, overlapPx);
+        if (!overlapPlan.ok) throw new Error(overlapPlan.reason || "重叠像素配置无效");
+        outWidth = overlapPlan.width;
+        outHeight = overlapPlan.height;
+        canvas.width = outWidth;
+        canvas.height = outHeight;
+        const context = canvas.getContext("2d", { willReadFrequently: true }) || canvas.getContext("2d");
+        if (!context) throw new Error("当前浏览器不支持 Canvas 拼接");
+        if ("imageSmoothingEnabled" in context) context.imageSmoothingEnabled = true;
+        if ("imageSmoothingQuality" in context) context.imageSmoothingQuality = "high";
+        context.clearRect(0, 0, outWidth, outHeight);
+        for (const cell of overlapPlan.cells) {
+          throwIfAborted(signal);
+          const image = decodedById.get(cell.id);
+          const top = cell.topBand > 0 ? context.getImageData(cell.x, cell.y, cell.width, cell.topBand) : null;
+          const left = cell.leftBand > 0 && cell.height > cell.topBand
+            ? context.getImageData(cell.x, cell.y + cell.topBand, cell.leftBand, cell.height - cell.topBand)
+            : null;
+          context.save();
+          try {
+            context.beginPath();
+            context.rect(cell.x, cell.y, cell.width, cell.height);
+            context.clip();
+            context.clearRect(cell.x, cell.y, cell.width, cell.height);
+            if (scaleMode === "fit" || resizeIds.has(cell.id)) {
+              context.drawImage(image, cell.x, cell.y, cell.width, cell.height);
+            } else {
+              context.drawImage(image, cell.x, cell.y);
+            }
+          } finally {
+            context.restore();
+          }
+          if (top) {
+            const pixels = context.getImageData(cell.x, cell.y, top.width, top.height);
+            policy.blendOverlapStrip(top, pixels, cell, 0);
+            context.putImageData(pixels, cell.x, cell.y);
+          }
+          if (left) {
+            const pixels = context.getImageData(cell.x, cell.y + cell.topBand, left.width, left.height);
+            policy.blendOverlapStrip(left, pixels, cell, cell.topBand);
+            context.putImageData(pixels, cell.x, cell.y + cell.topBand);
+          }
+        }
+      } else {
+        canvas.width = outWidth;
+        canvas.height = outHeight;
+        const context = seamMode === "soften"
+          ? (canvas.getContext("2d", { willReadFrequently: true }) || canvas.getContext("2d"))
+          : canvas.getContext("2d");
+        if (!context) throw new Error("当前浏览器不支持 Canvas 拼接");
+        if (scaleMode === "fit" || resizeIds.size > 0) {
+          if ("imageSmoothingEnabled" in context) context.imageSmoothingEnabled = true;
+          if ("imageSmoothingQuality" in context) context.imageSmoothingQuality = "high";
+        }
+        context.clearRect(0, 0, outWidth, outHeight);
+        for (const cell of plan.cells) {
+          throwIfAborted(signal);
+          if (resizeIds.has(cell.id)) {
+            context.drawImage(decodedById.get(cell.id), cell.x, cell.y, plan.columnWidths[cell.column], plan.rowHeights[cell.row]);
+          } else {
+            context.drawImage(decodedById.get(cell.id), cell.x, cell.y);
+          }
+        }
+        if (seamMode === "soften" && policy.softenSeamBands && typeof context.getImageData === "function" && typeof context.putImageData === "function") {
+          throwIfAborted(signal);
+          const imageData = context.getImageData(0, 0, outWidth, outHeight);
+          policy.softenSeamBands(imageData, {
+            columnOffsets: plan.columnOffsets,
+            rowOffsets: plan.rowOffsets,
+            radius: softenRadius
+          });
+          context.putImageData(imageData, 0, 0);
         }
       }
+
       const blob = await canvasBlob(canvas, "image/png", BATCH_CANVAS_EXPORT_TIMEOUT_MS, "手动拼接 PNG 导出超时");
       throwIfAborted(signal);
       const safeTitle = global.__jsbPolicyUtils?.sanitizeFilename?.(sources[0]?.title || "图片") || "图片";
-      const name = `${safeTitle}-手动拼接-${timestamp()}.png`;
+      const name = suffixLabel
+        ? `${safeTitle}-手动拼接-${suffixLabel}-${timestamp()}.png`
+        : `${safeTitle}-手动拼接-${timestamp()}.png`;
       return {
         name,
         blob,
-        rect: { row: 0, column: 0, width: plan.width, height: plan.height },
+        rect: { row: 0, column: 0, width: outWidth, height: outHeight },
         bytes: new Uint8Array(await blob.arrayBuffer()),
         file: new global.File([blob], name, { type: "image/png" })
       };
     } finally {
-      decodedById.forEach((decoded) => decoded.close?.());
+      ownedDecoded.forEach((decoded) => decoded?.close?.());
     }
   }
 
@@ -1430,13 +1521,18 @@
     return element;
   }
 
-  function populateManualAssignments(ui, sources) {
+  function populateManualAssignments(ui, sources, explicitAssignments = null) {
     while (ui.manualAssignments.firstChild) ui.manualAssignments.firstChild.remove();
     const policy = global.__jsbSlicePolicy;
     const grid = policy.normalizeGrid(ui.rows.value, ui.columns.value);
     if (!grid) return false;
+    const explicitMap = Array.isArray(explicitAssignments)
+      ? new Map(explicitAssignments.map((item) => [item.id, `${item.row}:${item.column}`]))
+      : null;
     const ordered = [...sources].sort((left, right) => left.y - right.y || left.x - right.x);
-    const defaultCells = new Map(ordered.map((source, index) => [source.id, `${Math.floor(index / grid.cols)}:${index % grid.cols}`]));
+    const defaultCells = explicitMap && explicitMap.size === sources.length
+      ? explicitMap
+      : new Map(ordered.map((source, index) => [source.id, `${Math.floor(index / grid.cols)}:${index % grid.cols}`]));
     sources.forEach((source) => {
       const label = createElement("label", "jsb-slice-panel__field", source.title || "图片");
       const select = createElement("select");
@@ -1449,6 +1545,7 @@
         option.selected = defaultCells.get(source.id) === option.value;
         select.append(option);
       }
+      select.value = defaultCells.get(source.id) || "";
       label.append(select);
       ui.manualAssignments.append(label);
     });
@@ -1490,8 +1587,125 @@
     columnLabel.append(columns);
     grid.append(rowLabel, columnLabel);
 
+    const manualToolbar = createElement("div", "jsb-slice-panel__manual-toolbar");
+    manualToolbar.hidden = true;
+    const arrangeByName = createElement("button", "jsb-slice-panel__chip", "按文件名排格");
+    arrangeByName.type = "button";
+    arrangeByName.dataset.jsbManualArrange = "filename";
+    const arrangeByCanvas = createElement("button", "jsb-slice-panel__chip", "按画布位置排格");
+    arrangeByCanvas.type = "button";
+    arrangeByCanvas.dataset.jsbManualArrange = "canvas";
+    const swapAxes = createElement("button", "jsb-slice-panel__chip", "行列互换");
+    swapAxes.type = "button";
+    swapAxes.dataset.jsbManualArrange = "swap-axes";
+    manualToolbar.append(arrangeByName, arrangeByCanvas, swapAxes);
+
+    const manualGrid = createElement("div", "jsb-slice-panel__manual-grid");
+    manualGrid.hidden = true;
+
     const manualAssignments = createElement("div", "jsb-slice-panel__manual-assignments");
     manualAssignments.hidden = true;
+
+    const manualOptions = createElement("div", "jsb-slice-panel__manual-options");
+    manualOptions.hidden = true;
+
+    const scaleModeLabel = createElement("label", "jsb-slice-panel__field", "尺寸对齐方式");
+    const scaleMode = createElement("select");
+    scaleMode.dataset.jsbManualScaleMode = "1";
+    [
+      ["fit", "自动缩放对齐网格（推荐，消除缝隙）"],
+      ["original", "原像素不缩放（左上对齐，保留原尺寸）"]
+    ].forEach(([value, labelText]) => {
+      const opt = createElement("option", "", labelText);
+      opt.value = value;
+      scaleMode.append(opt);
+    });
+    scaleModeLabel.append(scaleMode);
+
+    const seamGroup = createElement("div", "jsb-slice-panel__seam-group");
+    seamGroup.append(createElement("div", "jsb-slice-panel__section-label", "接缝处理（可多选，一次出图对比效果）"));
+
+    const seamNoneRow = createElement("div", "jsb-slice-panel__seam-row");
+    const seamNoneLabel = createElement("label", "jsb-slice-panel__check");
+    const seamNone = createElement("input");
+    seamNone.type = "checkbox";
+    seamNone.checked = true;
+    seamNone.dataset.jsbManualSeam = "none";
+    seamNoneLabel.append(seamNone, createElement("span", "", "无缝紧贴（无羽化）"));
+    seamNoneRow.append(seamNoneLabel);
+
+    const seamSoftenRow = createElement("div", "jsb-slice-panel__seam-row");
+    const seamSoftenLabel = createElement("label", "jsb-slice-panel__check");
+    const seamSoften = createElement("input");
+    seamSoften.type = "checkbox";
+    seamSoften.checked = false;
+    seamSoften.dataset.jsbManualSeam = "soften";
+    seamSoftenLabel.append(seamSoften, createElement("span", "", "接缝轻微柔化（无重叠）"));
+    const softenRadiusWrap = createElement("label", "jsb-slice-panel__inline-num");
+    const softenRadius = createElement("input");
+    softenRadius.type = "number"; softenRadius.min = "2"; softenRadius.max = "24"; softenRadius.step = "1"; softenRadius.value = "6";
+    softenRadius.dataset.jsbManualSoftenRadius = "1";
+    softenRadiusWrap.append(createElement("span", "", "宽度"), softenRadius, createElement("span", "", "px"));
+    seamSoftenRow.append(seamSoftenLabel, softenRadiusWrap);
+
+    const seamOverlapRow = createElement("div", "jsb-slice-panel__seam-row");
+    const seamOverlapLabel = createElement("label", "jsb-slice-panel__check");
+    const seamOverlap = createElement("input");
+    seamOverlap.type = "checkbox";
+    seamOverlap.checked = false;
+    seamOverlap.dataset.jsbManualSeam = "overlap";
+    seamOverlapLabel.append(seamOverlap, createElement("span", "", "重叠像素羽化（带重叠）"));
+    const overlapPxWrap = createElement("label", "jsb-slice-panel__inline-num");
+    const overlapPx = createElement("input");
+    overlapPx.type = "number"; overlapPx.min = "1"; overlapPx.max = "256"; overlapPx.step = "1"; overlapPx.value = "32";
+    overlapPx.dataset.jsbManualOverlapPx = "1";
+    overlapPxWrap.append(createElement("span", "", "重叠"), overlapPx, createElement("span", "", "px"));
+    seamOverlapRow.append(seamOverlapLabel, overlapPxWrap);
+
+    seamGroup.append(seamNoneRow, seamSoftenRow, seamOverlapRow);
+    manualOptions.append(scaleModeLabel, seamGroup);
+
+    const manualWarning = createElement("div", "jsb-slice-panel__manual-warning");
+    manualWarning.hidden = true;
+
+    const manualPreview = createElement("div", "jsb-slice-panel__preview");
+    manualPreview.hidden = true;
+    const previewHeader = createElement("div", "jsb-slice-panel__preview-bar");
+    const previewTabs = createElement("div", "jsb-slice-panel__preview-tabs");
+    const previewTabButtons = {};
+    [
+      ["none", "无缝"],
+      ["soften", "柔化"],
+      ["overlap", "重叠"]
+    ].forEach(([mode, labelText]) => {
+      const btn = createElement("button", "jsb-slice-panel__tab", labelText);
+      btn.type = "button";
+      btn.dataset.jsbPreviewMode = mode;
+      previewTabButtons[mode] = btn;
+      previewTabs.append(btn);
+    });
+    const previewTools = createElement("div", "jsb-slice-panel__preview-tools");
+    const previewZoomFit = createElement("button", "jsb-slice-panel__tab is-active", "适应");
+    previewZoomFit.type = "button";
+    previewZoomFit.dataset.jsbPreviewZoom = "fit";
+    const previewZoom100 = createElement("button", "jsb-slice-panel__tab", "100%");
+    previewZoom100.type = "button";
+    previewZoom100.dataset.jsbPreviewZoom = "actual";
+    const previewGuideLabel = createElement("label", "jsb-slice-panel__guide-check");
+    const previewGuide = createElement("input");
+    previewGuide.type = "checkbox";
+    previewGuide.checked = true;
+    previewGuide.dataset.jsbPreviewGuide = "1";
+    previewGuideLabel.append(previewGuide, createElement("span", "", "接缝线"));
+    previewTools.append(previewZoomFit, previewZoom100, previewGuideLabel);
+    previewHeader.append(previewTabs, previewTools);
+
+    const previewViewport = createElement("div", "jsb-slice-panel__preview-viewport");
+    const previewCanvas = createElement("canvas", "jsb-slice-panel__preview-canvas");
+    previewViewport.append(previewCanvas);
+    const previewMeta = createElement("div", "jsb-slice-panel__preview-meta", "正在准备预览…");
+    manualPreview.append(previewHeader, previewViewport, previewMeta);
+
     const manualSelectedHint = createElement("div", "jsb-slice-panel__hint jsb-slice-panel__manual-selected-hint", "请先多选至少 2 张图片或结果节点，再手动分配网格位置。");
 
     const outputs = createElement("div", "jsb-slice-panel__outputs");
@@ -1559,9 +1773,22 @@
     cancel.hidden = true;
     actions.append(run, manualSelected, manual, retry, cancel);
 
-    panel.append(header, hint, grid, manualAssignments, manualSelectedHint, outputs, refinementOptions, aiHint, status, actions);
+    const composeLayout = createElement("div", "jsb-slice-panel__compose-layout");
+    const composeControls = createElement("div", "jsb-slice-panel__compose-controls");
+    composeControls.append(hint, grid, manualToolbar, manualGrid, manualAssignments, manualOptions, manualWarning, manualSelectedHint, outputs, refinementOptions, aiHint, status);
+    composeLayout.append(composeControls, manualPreview);
+
+    panel.append(header, composeLayout, actions);
     (global.document.body || global.document.documentElement).append(panel);
-    return { panel, hint, rows, columns, zip, zipLabel, nodes, ai, nodesLabel, outputs, manualAssignments, manualSelectedHint, manualSelected, refinementOptions, overlap, promptTemplate, customGoalLabel, customGoal, aiHint, status, run, manual, retry, cancel };
+    return {
+      panel, close, hint, rows, columns, zip, zipLabel, nodes, ai, nodesLabel, outputs,
+      manualAssignments, manualSelectedHint, manualSelected, refinementOptions, overlap,
+      promptTemplate, customGoalLabel, customGoal, aiHint, status, run, manual, retry, cancel,
+      manualToolbar, arrangeByName, arrangeByCanvas, swapAxes, manualGrid, manualOptions,
+      scaleMode, seamNone, seamSoften, softenRadius, seamOverlap, overlapPx, manualWarning,
+      manualPreview, previewTabButtons, previewZoomFit, previewZoom100, previewGuide,
+      previewViewport, previewCanvas, previewMeta
+    };
   }
 
   function activeBatchForCurrentProject() {
@@ -1593,9 +1820,15 @@
     const manual = ui.manual || ui.panel.querySelector(".jsb-slice-panel__manual-batch");
     const retry = ui.retry || ui.panel.querySelector(".jsb-slice-panel__retry");
     const hint = ui.panel.querySelector(".jsb-slice-panel__hint");
+    ui.panel.classList?.remove?.("jsb-slice-panel--compose");
     [
       ui.panel.querySelector(".jsb-slice-panel__grid"),
+      ui.panel.querySelector(".jsb-slice-panel__manual-toolbar"),
+      ui.panel.querySelector(".jsb-slice-panel__manual-grid"),
       ui.panel.querySelector(".jsb-slice-panel__manual-assignments"),
+      ui.panel.querySelector(".jsb-slice-panel__manual-options"),
+      ui.panel.querySelector(".jsb-slice-panel__manual-warning"),
+      ui.panel.querySelector(".jsb-slice-panel__preview"),
       ui.panel.querySelector(".jsb-slice-panel__outputs"),
       ui.panel.querySelector(".jsb-slice-panel__refinement-options"),
       ui.panel.querySelector(".jsb-slice-panel__ai-hint"),
@@ -1655,14 +1888,68 @@
 
   function openManualComposePanel(sources) {
     const ui = createPanel();
+    const policy = global.__jsbSlicePolicy;
+    const enhanced = Boolean(
+      ui.manualOptions && ui.manualGrid && ui.manualPreview
+      && typeof policy?.inferManualComposeGrid === "function"
+    );
     ui.outputs.hidden = true;
     ui.refinementOptions.hidden = true;
     ui.aiHint.hidden = true;
     ui.manualSelected.hidden = true;
     ui.manualSelectedHint.hidden = true;
-    ui.manualAssignments.hidden = false;
-    ui.hint.textContent = `已选择 ${sources.length} 张图片或结果；设置行列后，可逐张指定网格位置。原节点会保留。`;
+    ui.manualAssignments.hidden = enhanced;
+    if (enhanced) {
+      ui.panel.classList?.add?.("jsb-slice-panel--compose");
+      ui.manualToolbar.hidden = false;
+      ui.manualGrid.hidden = false;
+      ui.manualOptions.hidden = false;
+      ui.manualPreview.hidden = false;
+    }
+
+    const inferred = enhanced && typeof policy?.inferManualComposeGrid === "function"
+      ? policy.inferManualComposeGrid(sources)
+      : null;
+    if (inferred) {
+      ui.rows.value = String(inferred.rows);
+      ui.columns.value = String(inferred.cols);
+    }
+
+    let arrangeNote = inferred?.matchedByFilename
+      ? `已按文件名自动识别为 ${inferred.rows}×${inferred.cols} 网格`
+      : inferred
+        ? `已按画布位置排为 ${inferred.rows}×${inferred.cols} 网格`
+        : "";
+    ui.hint.textContent = enhanced
+      ? `已选择 ${sources.length} 张切片（${arrangeNote}）。点击两格或直接拖拽即可互换位置，原节点保留。`
+      : `已选择 ${sources.length} 张图片或结果；设置行列后，可逐张指定网格位置。原节点会保留。`;
     ui.run.textContent = "拼接所选图片";
+
+    const sourceById = new Map(sources.map((source) => [source.id, source]));
+    let swapSourceId = null;
+    let previewMode = "none";
+    let previewZoom = "fit";
+    let previewTimer = 0;
+    let decodeAborted = false;
+    const decodeController = enhanced && typeof global.AbortController === "function" ? new global.AbortController() : null;
+    const decodedCache = new Map();
+    let decodeError = "";
+    let decodeDone = false;
+
+    const releaseDecodedCache = () => {
+      decodeAborted = true;
+      if (previewTimer) {
+        global.clearTimeout?.(previewTimer);
+        previewTimer = 0;
+      }
+      decodeController?.abort?.();
+      decodedCache.forEach((bitmap) => bitmap?.close?.());
+      decodedCache.clear();
+    };
+    if (enhanced) {
+      panelSelectionCleanup = releaseDecodedCache;
+    }
+
     const setCancelButton = (visible, label, disabled = false) => {
       ui.cancel.hidden = !visible;
       ui.cancel.textContent = label;
@@ -1672,43 +1959,533 @@
       const [row, column] = String(select.value || "").split(":").map(Number);
       return { id: select.dataset.imageId, row, column };
     });
-    const plan = () => global.__jsbSlicePolicy.planManualCompose({
+    const currentScaleMode = () => (enhanced && ui.scaleMode?.value === "original" ? "original" : enhanced ? "fit" : "original");
+    const currentSoftenRadius = () => Math.max(2, Math.min(24, Math.round(Number(ui.softenRadius?.value) || 6)));
+    const currentOverlapPx = () => Math.round(Number(ui.overlapPx?.value) || 32);
+    const checkedSeamModes = () => {
+      if (!enhanced) return ["none"];
+      const modes = [];
+      if (ui.seamNone?.checked) modes.push("none");
+      if (ui.seamSoften?.checked) modes.push("soften");
+      if (ui.seamOverlap?.checked) modes.push("overlap");
+      return modes;
+    };
+    const plan = () => policy.planManualCompose({
       rows: ui.rows.value,
       cols: ui.columns.value,
       images: sources.map(({ id, x, y, width, height }) => ({ id, x, y, width, height })),
-      assignments: assignments()
+      assignments: assignments(),
+      scaleMode: currentScaleMode()
     });
+
+    const swapImages = (idA, idB) => {
+      if (!idA || !idB || idA === idB) return;
+      const selects = [...ui.manualAssignments.querySelectorAll("select")];
+      const selectA = selects.find((el) => el.dataset.imageId === idA);
+      const selectB = selects.find((el) => el.dataset.imageId === idB);
+      if (!selectA || !selectB) return;
+      const tmp = selectA.value;
+      selectA.value = selectB.value;
+      selectB.value = tmp;
+      swapSourceId = null;
+      update();
+    };
+
+    const renderThumbnailGrid = (layout) => {
+      if (!enhanced || !ui.manualGrid) return;
+      while (ui.manualGrid.firstChild) ui.manualGrid.firstChild.remove();
+      const grid = policy.normalizeGrid(ui.rows.value, ui.columns.value);
+      if (!grid || grid.count !== sources.length) {
+        if (ui.manualGrid.style) ui.manualGrid.style.gridTemplateColumns = "";
+        return;
+      }
+      if (ui.manualGrid.style) ui.manualGrid.style.gridTemplateColumns = `repeat(${Math.min(grid.cols, 5)}, minmax(0, 1fr))`;
+      const warningById = new Map((layout?.aspectWarnings || []).map((w) => [w.id, w]));
+      const current = assignments().sort((a, b) => a.row - b.row || a.column - b.column);
+      current.forEach((entry) => {
+        const source = sourceById.get(entry.id);
+        if (!source) return;
+        const card = createElement("button", "jsb-slice-panel__tile-card");
+        card.type = "button";
+        card.draggable = true;
+        card.dataset.imageId = source.id;
+        card.dataset.cell = `${entry.row}:${entry.column}`;
+        card.title = `${source.title || "图片"}（${source.width}×${source.height}）— 点击两格或拖拽互换`;
+        if (swapSourceId === source.id) card.classList?.add?.("is-swap-source");
+        const warn = warningById.get(source.id);
+        if (warn) card.classList?.add?.("is-warn");
+
+        const badge = createElement("span", "jsb-slice-panel__tile-badge", `${entry.row + 1}-${entry.column + 1}`);
+        const thumbWrap = createElement("span", "jsb-slice-panel__tile-thumb");
+        const img = createElement("img");
+        img.src = source.src;
+        img.alt = source.title || `第${entry.row + 1}行第${entry.column + 1}列`;
+        img.draggable = false;
+        thumbWrap.append(img);
+
+        const caption = createElement("span", "jsb-slice-panel__tile-caption", source.title || "图片");
+        const metaText = warn
+          ? `${source.width}×${source.height} · 比例差 ${warn.aspectDeltaPct}%`
+          : `${source.width}×${source.height}`;
+        const meta = createElement("span", "jsb-slice-panel__tile-meta", metaText);
+
+        card.append(badge, thumbWrap, caption, meta);
+        card.addEventListener("click", () => {
+          if (!swapSourceId) {
+            swapSourceId = source.id;
+            renderThumbnailGrid(plan());
+            ui.status.textContent = `已选中第 ${entry.row + 1} 行第 ${entry.column + 1} 列，请点击另一格互换位置（再次点击取消）。`;
+          } else if (swapSourceId === source.id) {
+            swapSourceId = null;
+            update();
+          } else {
+            swapImages(swapSourceId, source.id);
+          }
+        });
+        card.addEventListener("dragstart", (event) => {
+          event.dataTransfer?.setData?.("text/plain", source.id);
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+          card.classList?.add?.("is-dragging");
+        });
+        card.addEventListener("dragend", () => {
+          card.classList?.remove?.("is-dragging");
+          ui.manualGrid.querySelectorAll?.(".is-drag-over")?.forEach((el) => el.classList?.remove?.("is-drag-over"));
+        });
+        card.addEventListener("dragover", (event) => {
+          event.preventDefault?.();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+          card.classList?.add?.("is-drag-over");
+        });
+        card.addEventListener("dragleave", () => {
+          card.classList?.remove?.("is-drag-over");
+        });
+        card.addEventListener("drop", (event) => {
+          event.preventDefault?.();
+          card.classList?.remove?.("is-drag-over");
+          const fromId = event.dataTransfer?.getData?.("text/plain");
+          if (fromId && fromId !== source.id) swapImages(fromId, source.id);
+        });
+        ui.manualGrid.append(card);
+      });
+    };
+
+    const drawLivePreview = (centerSeam = false) => {
+      if (!enhanced || !ui.previewCanvas) return;
+      Object.entries(ui.previewTabButtons || {}).forEach(([mode, btn]) => {
+        btn.classList?.toggle?.("is-active", mode === previewMode);
+      });
+      ui.previewZoomFit?.classList?.toggle?.("is-active", previewZoom === "fit");
+      ui.previewZoom100?.classList?.toggle?.("is-active", previewZoom === "actual");
+      ui.previewViewport?.classList?.toggle?.("is-zoom-actual", previewZoom === "actual");
+
+      const layout = plan();
+      if (!layout.ok) {
+        ui.previewMeta.textContent = layout.reason || "请先调整有效网格";
+        return;
+      }
+      if (decodeError) {
+        ui.previewMeta.textContent = `预览读取失败：${decodeError}`;
+        return;
+      }
+      if (!decodeDone || decodedCache.size < sources.length) {
+        ui.previewMeta.textContent = `正在加载原图预览（${decodedCache.size}/${sources.length}）…`;
+        return;
+      }
+      if (!Array.isArray(layout.cells) || !Array.isArray(layout.columnWidths) || !Array.isArray(layout.rowHeights)
+        || !Array.isArray(layout.columnOffsets) || !Array.isArray(layout.rowOffsets)) {
+        return;
+      }
+
+      let activeMode = previewMode;
+      let overlapLayout = null;
+      if (activeMode === "overlap") {
+        overlapLayout = policy.planManualOverlapLayout?.(layout, currentOverlapPx());
+        if (!overlapLayout?.ok) {
+          ui.previewMeta.textContent = `重叠预览不可用：${overlapLayout?.reason || "参数无效"}`;
+          return;
+        }
+      }
+
+      const fullW = overlapLayout ? overlapLayout.width : layout.width;
+      const fullH = overlapLayout ? overlapLayout.height : layout.height;
+      const maxEdge = previewZoom === "actual" ? 4096 : 960;
+      const scale = Math.min(1, maxEdge / Math.max(1, fullW, fullH));
+      const pW = Math.max(1, Math.round(fullW * scale));
+      const pH = Math.max(1, Math.round(fullH * scale));
+
+      const canvas = ui.previewCanvas;
+      canvas.width = pW;
+      canvas.height = pH;
+      const ctx = canvas.getContext?.("2d", { willReadFrequently: true }) || canvas.getContext?.("2d");
+      if (!ctx) return;
+      if ("imageSmoothingEnabled" in ctx) ctx.imageSmoothingEnabled = true;
+      if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+      ctx.clearRect?.(0, 0, pW, pH);
+
+      const resizeIds = new Set((layout.resizeAdjustments || []).map((adj) => adj.id));
+      let seamCols = [];
+      let seamRows = [];
+
+      if (activeMode === "overlap" && overlapLayout) {
+        const canOverlapDraw = typeof ctx.save === "function" && typeof ctx.restore === "function"
+          && typeof ctx.beginPath === "function" && typeof ctx.rect === "function"
+          && typeof ctx.clip === "function" && typeof ctx.getImageData === "function"
+          && typeof ctx.putImageData === "function";
+        if (!canOverlapDraw) return;
+        const scaledOverlap = Math.max(1, Math.round(overlapLayout.overlapPx * scale));
+        const colW = layout.columnWidths.map((w) => Math.max(1, Math.round(w * scale)));
+        const rowH = layout.rowHeights.map((h) => Math.max(1, Math.round(h * scale)));
+        const scaledColOffsets = [];
+        const scaledRowOffsets = [];
+        for (let c = 0; c < layout.cols; c += 1) {
+          scaledColOffsets[c] = c ? scaledColOffsets[c - 1] + colW[c - 1] - scaledOverlap : 0;
+        }
+        for (let r = 0; r < layout.rows; r += 1) {
+          scaledRowOffsets[r] = r ? scaledRowOffsets[r - 1] + rowH[r - 1] - scaledOverlap : 0;
+        }
+        const opW = Math.max(1, colW.reduce((a, b) => a + b, 0) - Math.max(0, layout.cols - 1) * scaledOverlap);
+        const opH = Math.max(1, rowH.reduce((a, b) => a + b, 0) - Math.max(0, layout.rows - 1) * scaledOverlap);
+        canvas.width = opW;
+        canvas.height = opH;
+        ctx.clearRect?.(0, 0, opW, opH);
+        seamCols = scaledColOffsets.slice(1).map((x) => x + Math.round(scaledOverlap / 2));
+        seamRows = scaledRowOffsets.slice(1).map((y) => y + Math.round(scaledOverlap / 2));
+
+        for (const cell of layout.cells) {
+          const img = decodedCache.get(cell.id);
+          if (!img) continue;
+          const x = scaledColOffsets[cell.column];
+          const y = scaledRowOffsets[cell.row];
+          const w = colW[cell.column];
+          const h = rowH[cell.row];
+          const drawW = layout.scaleMode === "fit" || resizeIds.has(cell.id) ? w : Math.max(1, Math.round(cell.width * scale));
+          const drawH = layout.scaleMode === "fit" || resizeIds.has(cell.id) ? h : Math.max(1, Math.round(cell.height * scale));
+          const leftBand = cell.column > 0 ? Math.min(scaledOverlap, w) : 0;
+          const topBand = cell.row > 0 ? Math.min(scaledOverlap, h) : 0;
+          const rightBand = cell.column + 1 < layout.cols ? Math.min(scaledOverlap, w) : 0;
+          const top = topBand > 0 ? ctx.getImageData(x, y, w, topBand) : null;
+          const left = leftBand > 0 && h > topBand ? ctx.getImageData(x, y + topBand, leftBand, h - topBand) : null;
+          ctx.save();
+          try {
+            ctx.beginPath();
+            ctx.rect(x, y, w, h);
+            ctx.clip();
+            ctx.clearRect?.(x, y, w, h);
+            ctx.drawImage(img, x, y, drawW, drawH);
+          } finally {
+            ctx.restore();
+          }
+          const place = { width: w, leftBand, topBand, rightBand };
+          if (top && policy.blendOverlapStrip) {
+            const pixels = ctx.getImageData(x, y, top.width, top.height);
+            policy.blendOverlapStrip(top, pixels, place, 0);
+            ctx.putImageData(pixels, x, y);
+          }
+          if (left && policy.blendOverlapStrip) {
+            const pixels = ctx.getImageData(x, y + topBand, left.width, left.height);
+            policy.blendOverlapStrip(left, pixels, place, topBand);
+            ctx.putImageData(pixels, x, y + topBand);
+          }
+        }
+      } else {
+        const scaledColOffsets = layout.columnOffsets.map((x) => Math.round(x * scale));
+        const scaledRowOffsets = layout.rowOffsets.map((y) => Math.round(y * scale));
+        seamCols = scaledColOffsets.slice(1);
+        seamRows = scaledRowOffsets.slice(1);
+        for (const cell of layout.cells) {
+          const img = decodedCache.get(cell.id);
+          if (!img) continue;
+          const dx = Math.round(cell.x * scale);
+          const dy = Math.round(cell.y * scale);
+          const targetW = layout.scaleMode === "fit" || resizeIds.has(cell.id) ? layout.columnWidths[cell.column] : cell.width;
+          const targetH = layout.scaleMode === "fit" || resizeIds.has(cell.id) ? layout.rowHeights[cell.row] : cell.height;
+          const dw = Math.max(1, Math.round((cell.x + targetW) * scale) - dx);
+          const dh = Math.max(1, Math.round((cell.y + targetH) * scale) - dy);
+          ctx.drawImage(img, dx, dy, dw, dh);
+        }
+        if (activeMode === "soften" && policy.softenSeamBands
+          && typeof ctx.getImageData === "function" && typeof ctx.putImageData === "function") {
+          const scaledRadius = Math.max(2, Math.round(currentSoftenRadius() * scale));
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          policy.softenSeamBands(imageData, {
+            columnOffsets: scaledColOffsets,
+            rowOffsets: scaledRowOffsets,
+            radius: scaledRadius
+          });
+          ctx.putImageData(imageData, 0, 0);
+        }
+      }
+
+      if (ui.previewGuide?.checked && typeof ctx.beginPath === "function" && typeof ctx.moveTo === "function"
+        && typeof ctx.lineTo === "function" && typeof ctx.stroke === "function") {
+        ctx.save?.();
+        ctx.strokeStyle = "rgba(255, 74, 172, 0.85)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash?.([5, 4]);
+        seamCols.forEach((sx) => {
+          ctx.beginPath();
+          ctx.moveTo(sx + 0.5, 0);
+          ctx.lineTo(sx + 0.5, canvas.height);
+          ctx.stroke();
+        });
+        seamRows.forEach((sy) => {
+          ctx.beginPath();
+          ctx.moveTo(0, sy + 0.5);
+          ctx.lineTo(canvas.width, sy + 0.5);
+          ctx.stroke();
+        });
+        ctx.restore?.();
+      }
+
+      if (centerSeam && previewZoom === "actual" && ui.previewViewport) {
+        const focusX = seamCols[0] ?? Math.round(canvas.width / 2);
+        const focusY = seamRows[0] ?? Math.round(canvas.height / 2);
+        ui.previewViewport.scrollLeft = Math.max(0, focusX - Math.round((ui.previewViewport.clientWidth || 0) / 2));
+        ui.previewViewport.scrollTop = Math.max(0, focusY - Math.round((ui.previewViewport.clientHeight || 0) / 2));
+      }
+
+      const modeName = activeMode === "none"
+        ? "无缝紧贴"
+        : activeMode === "soften"
+          ? `接缝柔化 ${currentSoftenRadius()}px`
+          : `重叠羽化 ${currentOverlapPx()}px`;
+      const zoomLabel = previewZoom === "actual"
+        ? (scale < 1 ? `放大查缝（${Math.round(scale * 100)}%，按住拖曳平移）` : "100% 原像素（按住拖曳平移）")
+        : "适应窗口";
+      ui.previewMeta.textContent = `${modeName} · 成品 ${fullW} × ${fullH} · ${zoomLabel}`;
+    };
+
+    const schedulePreview = (centerSeam = false) => {
+      if (!enhanced) return;
+      if (typeof global.setTimeout !== "function") {
+        drawLivePreview(centerSeam);
+        return;
+      }
+      if (previewTimer) global.clearTimeout?.(previewTimer);
+      previewTimer = global.setTimeout(() => {
+        previewTimer = 0;
+        drawLivePreview(centerSeam);
+      }, 30);
+    };
+
     const update = () => {
-      const grid = global.__jsbSlicePolicy.normalizeGrid(ui.rows.value, ui.columns.value);
+      const grid = policy.normalizeGrid(ui.rows.value, ui.columns.value);
       if (grid && grid.count !== sources.length) {
         ui.status.textContent = `当前网格为 ${grid.count} 格，已选 ${sources.length} 张；请调整行数或列数。`;
+        if (ui.manualWarning) ui.manualWarning.hidden = true;
+        renderThumbnailGrid(null);
         ui.run.disabled = true;
+        schedulePreview();
         return;
       }
       const layout = plan();
-      ui.run.disabled = !layout.ok;
-      ui.status.textContent = layout.ok
-        ? `原像素拼接：${layout.width} × ${layout.height}，PNG；网格空白区域保持透明。`
-        : layout.reason;
+      renderThumbnailGrid(layout);
+      if (!layout.ok) {
+        ui.run.disabled = true;
+        if (ui.manualWarning) ui.manualWarning.hidden = true;
+        ui.status.textContent = layout.reason;
+        schedulePreview();
+        return;
+      }
+
+      const modes = checkedSeamModes();
+      if (!modes.length) {
+        ui.run.disabled = true;
+        ui.status.textContent = "请至少勾选一种接缝处理模式。";
+        schedulePreview();
+        return;
+      }
+
+      let overlapError = "";
+      let overlapLayout = null;
+      if (modes.includes("overlap")) {
+        overlapLayout = policy.planManualOverlapLayout?.(layout, currentOverlapPx());
+        if (!overlapLayout?.ok) overlapError = overlapLayout?.reason || "重叠像素配置无效";
+      }
+
+      if (enhanced && ui.manualWarning) {
+        const warningLines = [];
+        if (layout.aspectWarnings?.length) {
+          const items = layout.aspectWarnings.map((w) => `第${w.row + 1}行第${w.column + 1}列（偏差 ${w.aspectDeltaPct}%）`).join("、");
+          warningLines.push(`⚠ 检测到宽高比偏差较大：${items}，请确认是否放错切片位置。`);
+        }
+        if (overlapError) warningLines.push(`⚠ ${overlapError}`);
+        ui.manualWarning.hidden = !warningLines.length;
+        ui.manualWarning.textContent = warningLines.join(" ");
+      }
+
+      if (overlapError) {
+        ui.run.disabled = true;
+        ui.status.textContent = overlapError;
+        schedulePreview();
+        return;
+      }
+
+      ui.run.disabled = false;
+      if (!enhanced) {
+        ui.status.textContent = `原像素拼接：${layout.width} × ${layout.height}，PNG；网格空白区域保持透明。`;
+      } else {
+        const scaleDesc = layout.scaleMode === "fit"
+          ? (layout.resizeAdjustments?.length ? `自动对齐填充（缩放 ${layout.resizeAdjustments.length} 格）` : "尺寸一致，无需缩放")
+          : "原像素左上对齐";
+        const modeNames = modes.map((m) => (m === "none" ? "无缝" : m === "soften" ? `柔化${currentSoftenRadius()}px` : `重叠${currentOverlapPx()}px`));
+        const sizeDesc = modes.length === 1 && overlapLayout
+          ? `${overlapLayout.width} × ${overlapLayout.height}`
+          : `${layout.width} × ${layout.height}`;
+        ui.status.textContent = `将生成 ${modes.length} 张 PNG（${modeNames.join(" + ")}）· ${sizeDesc} · ${scaleDesc}`;
+        ui.run.textContent = modes.length > 1 ? `生成 ${modes.length} 张对比图` : "拼接所选图片";
+      }
+      schedulePreview();
     };
-    const updateGrid = () => {
-      if (!populateManualAssignments(ui, sources)) {
+
+    const updateGrid = (explicit = null) => {
+      swapSourceId = null;
+      if (!populateManualAssignments(ui, sources, explicit)) {
         ui.run.disabled = true;
         ui.status.textContent = "行数和列数必须是 1 到 10 的整数。";
+        renderThumbnailGrid(null);
         return;
       }
       update();
     };
-    ui.rows.addEventListener("input", updateGrid);
-    ui.columns.addEventListener("input", updateGrid);
+
+    ui.rows.addEventListener("input", () => updateGrid());
+    ui.columns.addEventListener("input", () => updateGrid());
     ui.manualAssignments.addEventListener("change", update);
+
+    if (enhanced) {
+      ui.scaleMode.addEventListener("change", update);
+      [ui.seamNone, ui.seamSoften, ui.seamOverlap].forEach((checkbox) => {
+        checkbox.addEventListener("change", () => {
+          if (checkbox.checked && checkbox.dataset.jsbManualSeam) {
+            previewMode = checkbox.dataset.jsbManualSeam;
+          }
+          update();
+        });
+      });
+      ui.softenRadius.addEventListener("input", () => {
+        if (ui.seamSoften.checked) previewMode = "soften";
+        update();
+      });
+      ui.overlapPx.addEventListener("input", () => {
+        if (ui.seamOverlap.checked) previewMode = "overlap";
+        update();
+      });
+      ui.arrangeByName.addEventListener("click", () => {
+        const result = policy.inferManualComposeGrid?.(sources);
+        if (!result?.matchedByFilename) {
+          ui.status.textContent = "未检测到完整的切片行列命名（如 -01-02 / r1c2 / 第1行第2列），保持当前排列。";
+          return;
+        }
+        ui.rows.value = String(result.rows);
+        ui.columns.value = String(result.cols);
+        updateGrid(result.assignments);
+        ui.status.textContent = `已按文件名排格为 ${result.rows}×${result.cols}。`;
+      });
+      ui.arrangeByCanvas.addEventListener("click", () => {
+        const grid = policy.normalizeGrid(ui.rows.value, ui.columns.value);
+        if (!grid || grid.count !== sources.length) {
+          const fallback = policy.inferManualComposeGrid?.(sources.map((s) => ({ ...s, title: "" })));
+          if (fallback) {
+            ui.rows.value = String(fallback.rows);
+            ui.columns.value = String(fallback.cols);
+            updateGrid(fallback.assignments);
+          }
+          return;
+        }
+        const ordered = policy.orderManualComposeByCanvas?.(sources, grid.rows, grid.cols);
+        updateGrid(ordered || null);
+      });
+      ui.swapAxes.addEventListener("click", () => {
+        const r = ui.rows.value;
+        ui.rows.value = ui.columns.value;
+        ui.columns.value = r;
+        const grid = policy.normalizeGrid(ui.rows.value, ui.columns.value);
+        const ordered = grid && grid.count === sources.length
+          ? policy.orderManualComposeByCanvas?.(sources, grid.rows, grid.cols)
+          : null;
+        updateGrid(ordered || null);
+      });
+      Object.entries(ui.previewTabButtons || {}).forEach(([mode, btn]) => {
+        btn.addEventListener("click", () => {
+          previewMode = mode;
+          drawLivePreview(false);
+        });
+      });
+      ui.previewZoomFit.addEventListener("click", () => {
+        previewZoom = "fit";
+        drawLivePreview(false);
+      });
+      ui.previewZoom100.addEventListener("click", () => {
+        previewZoom = "actual";
+        drawLivePreview(true);
+      });
+      ui.previewGuide.addEventListener("change", () => drawLivePreview(false));
+
+      let dragging = false;
+      let dragStartX = 0;
+      let dragStartY = 0;
+      let startScrollLeft = 0;
+      let startScrollTop = 0;
+      ui.previewViewport.addEventListener("pointerdown", (event) => {
+        if (previewZoom !== "actual" || event.button !== 0) return;
+        dragging = true;
+        dragStartX = event.clientX;
+        dragStartY = event.clientY;
+        startScrollLeft = ui.previewViewport.scrollLeft || 0;
+        startScrollTop = ui.previewViewport.scrollTop || 0;
+        ui.previewViewport.classList?.add?.("is-panning");
+        ui.previewViewport.setPointerCapture?.(event.pointerId);
+      });
+      ui.previewViewport.addEventListener("pointermove", (event) => {
+        if (!dragging) return;
+        ui.previewViewport.scrollLeft = startScrollLeft - (event.clientX - dragStartX);
+        ui.previewViewport.scrollTop = startScrollTop - (event.clientY - dragStartY);
+      });
+      const stopPan = () => {
+        dragging = false;
+        ui.previewViewport.classList?.remove?.("is-panning");
+      };
+      ui.previewViewport.addEventListener("pointerup", stopPan);
+      ui.previewViewport.addEventListener("pointercancel", stopPan);
+
+      if (typeof global.fetch !== "function") {
+        decodeError = "当前浏览器不支持读取源图";
+        drawLivePreview(false);
+      } else {
+        void (async () => {
+          try {
+            for (const source of sources) {
+              if (decodeAborted) return;
+              const blob = await readSourceBlob(source.src, decodeController?.signal);
+              if (decodeAborted) return;
+              const decoded = await decodeImage(blob);
+              if (decodeAborted) { decoded?.close?.(); return; }
+              decodedCache.set(source.id, decoded);
+              drawLivePreview(false);
+            }
+            decodeDone = true;
+            drawLivePreview(false);
+          } catch (error) {
+            if (!decodeAborted && error?.name !== "AbortError") {
+              decodeError = error instanceof Error ? error.message : String(error);
+              drawLivePreview(false);
+            }
+          }
+        })();
+      }
+    }
+
     ui.run.onclick = async () => {
       if (ui.run.disabled) return;
       const layout = plan();
       if (!layout.ok) { update(); return; }
+      const modes = checkedSeamModes();
+      if (!modes.length) { update(); return; }
       const controller = new global.AbortController();
       let saving = false;
       let resizeDeclined = false;
+      let finalStatus = "";
       ui.run.disabled = true;
       setCancelButton(true, "取消当前操作");
       ui.cancel.onclick = () => {
@@ -1717,34 +2494,78 @@
         setCancelButton(true, "正在取消…", true);
       };
       try {
-        const output = await renderManualCompose(sources, ui.rows.value, ui.columns.value, assignments(), controller.signal);
-        if (!output) {
-          resizeDeclined = true;
-          return;
+        const outputs = [];
+        const currentAssignments = assignments();
+        if (!enhanced) {
+          const output = await renderManualCompose(sources, ui.rows.value, ui.columns.value, currentAssignments, controller.signal);
+          if (!output) {
+            resizeDeclined = true;
+            return;
+          }
+          outputs.push(output);
+        } else {
+          const sMode = currentScaleMode();
+          const radius = currentSoftenRadius();
+          const overlap = currentOverlapPx();
+          let allowMinor = false;
+          for (let index = 0; index < modes.length; index += 1) {
+            throwIfAborted(controller.signal);
+            const seamMode = modes[index];
+            const suffixLabel = seamMode === "none"
+              ? "无缝"
+              : seamMode === "soften"
+                ? `柔化${radius}px`
+                : `重叠${overlap}px`;
+            ui.status.textContent = modes.length > 1
+              ? `正在生成第 ${index + 1}/${modes.length} 张对比图（${suffixLabel}）…`
+              : `正在生成手动拼接图（${suffixLabel}）…`;
+            const output = await renderManualCompose(sources, ui.rows.value, ui.columns.value, currentAssignments, controller.signal, {
+              scaleMode: sMode,
+              seamMode,
+              softenRadius: radius,
+              overlapPx: overlap,
+              suffixLabel,
+              allowMinorResize: allowMinor,
+              predecodedById: decodeDone && decodedCache.size === sources.length ? decodedCache : null
+            });
+            if (!output) {
+              resizeDeclined = true;
+              return;
+            }
+            allowMinor = true;
+            outputs.push({
+              ...output,
+              rect: { row: 0, column: index, width: output.rect.width, height: output.rect.height }
+            });
+          }
         }
         throwIfAborted(controller.signal);
         const anchor = [...sources].sort((left, right) => left.y - right.y || left.x - right.x)[0];
-        const insertionLayout = planSliceLayoutForSource(anchor, [output]);
+        const insertionLayout = planSliceLayoutForSource(anchor, outputs);
         saving = true;
         setCancelButton(true, "正在保存到画布…", true);
-        const created = await insertFilesAsNodes(anchor, [output], controller.signal, insertionLayout);
-        if (created.length !== 1 || !created[0]) throw new Error("拼接图片未能保存到画布");
-        ui.status.textContent = `手动拼接完成：已创建 PNG 节点“${output.name}”；所有原图片和结果节点均已保留。`;
-        toast("手动拼接完成。", "success");
+        const created = await insertFilesAsNodes(anchor, outputs, controller.signal, insertionLayout);
+        if (created.length !== outputs.length || created.some((id) => !id)) throw new Error("拼接图片未能保存到画布");
+        finalStatus = outputs.length === 1
+          ? `手动拼接完成：已创建 PNG 节点“${outputs[0].name}”；所有原图片和结果节点均已保留。`
+          : `手动拼接完成：已并排创建 ${outputs.length} 张对比图（${outputs.map((o) => o.name).join(" / ")}）；面板保持打开方便继续微调。`;
+        ui.status.textContent = finalStatus;
+        toast(outputs.length > 1 ? `已生成 ${outputs.length} 张对比拼接图。` : "手动拼接完成。", "success");
       } catch (error) {
         const cancelled = controller.signal.aborted || error?.name === "AbortError";
-        if (cancelled) ui.status.textContent = "手动拼接已取消，原图片和结果节点均已保留。";
+        if (cancelled) finalStatus = "手动拼接已取消，原图片和结果节点均已保留。";
         else {
-          ui.status.textContent = `手动拼接失败：${error instanceof Error ? error.message : String(error)}；原图片和结果节点均已保留。`;
+          finalStatus = `手动拼接失败：${error instanceof Error ? error.message : String(error)}；原图片和结果节点均已保留。`;
           toast(error instanceof Error ? error.message : String(error), "error");
         }
       } finally {
         setCancelButton(false, "取消当前操作");
         update();
         if (resizeDeclined) ui.status.textContent = "手动拼接已取消；未创建合成图，原图片和结果节点均已保留。";
+        else if (finalStatus) ui.status.textContent = finalStatus;
       }
     };
-    updateGrid();
+    updateGrid(inferred?.assignments || null);
     return ui.panel;
   }
 
