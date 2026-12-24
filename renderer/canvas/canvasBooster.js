@@ -4,6 +4,8 @@
  * 职责：任务状态视觉 class、阶段点阵、React Flow 连线流光、背景层和空状态引导。
  * 约束：只追加钩子元素，不 reparent React 节点，不改写 React 事件。
  * v1.5.0：结果揭幕动画（img.decode 后播）+ 连线粒子光流（offset-path，上限 30）。
+ * v3.11.0：按 .react-flow__node 数量同步 data-canvas-load 分级，高负载/交互期间停用
+ *          粒子流与揭幕动画；复用现有「节省内存」按钮触发离屏临时缓存回收与状态反馈。
  */
 (() => {
   "use strict";
@@ -30,6 +32,7 @@
   let scanQueued = false;
   let emptySince = 0;
   let motionPathSupported = null;
+  let memoryFeedbackBound = false;
 
   // 钩子自身写入的 DOM 不应反过来触发扫描，交给调度器标记为静态区域。
   function markStatic(element) {
@@ -65,6 +68,17 @@
 
   function statusOf(card) {
     return card.querySelector(".task-status")?.getAttribute("data-status") || "idle";
+  }
+
+  function isEffectsSuppressed() {
+    if (reducedMotion()) return true;
+    const root = document.documentElement;
+    const effects = root?.dataset?.effects;
+    const load = root?.dataset?.canvasLoad;
+    return effects === "off"
+      || load === "heavy"
+      || load === "extreme"
+      || root?.dataset?.canvasInteracting === "1";
   }
 
   function applyTaskClasses(card, status, key) {
@@ -147,10 +161,10 @@
   }
 
   function playReveal(image) {
-    if (!image?.isConnected || revealedImages.has(image) || reducedMotion()) return;
+    if (!image?.isConnected || revealedImages.has(image) || isEffectsSuppressed()) return;
     revealedImages.add(image);
     const start = () => {
-      if (!image.isConnected) return;
+      if (!image.isConnected || isEffectsSuppressed()) return;
       image.classList.add(REVEAL_CLASS);
       window.setTimeout(() => image.classList.remove(REVEAL_CLASS), REVEAL_PLAY_MS);
     };
@@ -173,10 +187,10 @@
     if (!particle) {
       particle = document.createElementNS(SVG_NS, "circle");
       particle.setAttribute("class", PARTICLE_CLASS);
-    particle.setAttribute("r", "2.6");
-    particle.setAttribute("aria-hidden", "true");
-    markStatic(particle);
-    edge.append(particle);
+      particle.setAttribute("r", "2.6");
+      particle.setAttribute("aria-hidden", "true");
+      markStatic(particle);
+      edge.append(particle);
     }
     const geometry = path.getAttribute("d") || "";
     if (geometry) particle.style.offsetPath = `path("${geometry}")`;
@@ -184,9 +198,9 @@
     return particle;
   }
 
-  // 纪律：粒子上限 30，超限或不支持 motion path 时全部回收，退回既有虚线流光。
+  // 纪律：粒子上限 30，高负载/交互降载/关闭特效/超限或不支持 motion path 时全部回收。
   function updateParticles(flowPaths) {
-    const allowed = !reducedMotion() && supportsMotionPath()
+    const allowed = !isEffectsSuppressed() && supportsMotionPath()
       && flowPaths.length > 0 && flowPaths.length <= PARTICLE_LIMIT;
     if (!allowed) {
       document.querySelectorAll(`.${PARTICLE_CLASS}`).forEach((particle) => particle.remove());
@@ -301,9 +315,9 @@
     window.setTimeout(() => guide.remove(), GUIDE_EXIT_MS);
   }
 
-  function updateGuide() {
+  function updateGuide(nodeCount) {
     const stage = document.querySelector(".flow-stage");
-    const hasNodes = document.querySelector(".react-flow__node");
+    const hasNodes = nodeCount > 0;
     if (hasNodes || !stage || isGuideDismissed()) {
       emptySince = 0;
       if (hasNodes) removeGuide(false);
@@ -333,8 +347,52 @@
     host.append(backdrop);
   }
 
+  function formatMb(bytes) {
+    const safe = typeof bytes === "number" && Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+    return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  // v3.11.0：复用现有「节省内存」按钮（严禁新增顶栏按钮），补充离屏减负与本地缓存体积提示。
+  function bindMemorySaveFeedback() {
+    if (memoryFeedbackBound || !document?.addEventListener) return;
+    memoryFeedbackBound = true;
+    document.addEventListener("click", (event) => {
+      const btn = event?.target?.closest?.(".memory-save-button");
+      if (!btn) return;
+      const releasedTemp = globalThis.__jsbMediaPipeline?.reclaimOffscreenTempUrls?.() || 0;
+      const offscreenCount = globalThis.__jsbMediaPipeline?.getOffscreenNodeCount?.() || 0;
+      const cleanerBridge = globalThis.__jsbStorageCleanerBridge;
+      if (!cleanerBridge?.scan) return;
+
+      void Promise.resolve(cleanerBridge.scan())
+        .then((scanResult) => {
+          if (!scanResult) return;
+          const reclaimable = formatMb(scanResult.totalReclaimableBytes);
+          const used = formatMb(scanResult.usedBytes);
+          const summary = `缓存统计 ${used} · 可安全清理 ${reclaimable}（离屏减负 ${offscreenCount} 节点${releasedTemp > 0 ? `，回收临时缓存 ${releasedTemp} 项` : ""}；工作台→备份与恢复可一键瘦身）`;
+          window.setTimeout(() => {
+            const notice = document.querySelector(".topbar-memory-notice");
+            if (notice) {
+              notice.setAttribute("title", summary);
+              const baseText = (notice.textContent || "").trim();
+              if (!baseText) {
+                notice.textContent = `可安全清理 ${reclaimable}`;
+              } else if (!baseText.includes("可安全清理")) {
+                notice.textContent = `${baseText} · 可清 ${reclaimable}`;
+              }
+            }
+          }, 120);
+        })
+        .catch(() => {});
+    }, { passive: true });
+  }
+
   function scan() {
     ensureBackdrop();
+    const nodes = document.querySelectorAll(".react-flow__node");
+    const nodeCount = nodes.length;
+    globalThis.__jsbEffects?.applyCanvasLoad?.(nodeCount);
+
     const activeNodeIds = new Set();
     const seen = new Set();
     document.querySelectorAll(".task-card").forEach((card) => {
@@ -363,7 +421,7 @@
 
     lastActiveCount = activeNodeIds.size;
     updateEdges(activeNodeIds);
-    updateGuide();
+    updateGuide(nodeCount);
   }
 
   // 只有「有待揭幕图片 / 有生成中节点」时才需要 1s 走时；空闲页面零定时器。
@@ -389,13 +447,14 @@
   }
 
   function init() {
+    bindMemorySaveFeedback();
     scan();
     if (scheduler) {
-      // 脏区域：任务卡 / 连线 / 画布容器 / 舞台的变更才需要本模块重扫。
+      // 脏区域：任务卡 / 画布节点 / 连线 / 画布容器 / 舞台的变更才需要本模块重扫。
       scheduler.register("canvasBooster", () => {
         scan();
         syncTick();
-      }, { selectors: [".task-card", ".react-flow", ".react-flow__edge", ".flow-stage"] });
+      }, { selectors: [".task-card", ".react-flow", ".react-flow__node", ".react-flow__edge", ".flow-stage"] });
       syncTick();
     } else {
       const observer = new MutationObserver(scheduleScan);

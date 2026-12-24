@@ -3,6 +3,44 @@ import { classifyReclaimableAssets } from "../domain/storageCleanerPolicy.mjs";
 const AUDIT_KEY = "jsbStorageCleanupLog";
 const TOKEN_TTL_MS = 5 * 60 * 1000;
 
+function safeSize(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function summarizeInventoryBytes(inventory, classified, tempBytes) {
+  const refinementTotal = Array.isArray(inventory?.refinementAssets)
+    ? inventory.refinementAssets.reduce((sum, item) => sum + safeSize(item?.size), 0)
+    : 0;
+  const creativeTotal = Array.isArray(inventory?.creativeAssets)
+    ? inventory.creativeAssets.reduce((sum, item) => sum + safeSize(item?.size ?? item?.blobSize), 0)
+    : 0;
+  const thumbnailTotal = classified.bytes?.thumbnails || 0;
+  const reclaimableDbBytes = (classified.bytes?.unselectedCandidates || 0)
+    + (classified.bytes?.staleCompositions || 0)
+    + thumbnailTotal;
+  const totalDbBytes = refinementTotal + creativeTotal + thumbnailTotal;
+  const protectedBytes = Math.max(0, totalDbBytes - reclaimableDbBytes);
+  return {
+    usedBytes: totalDbBytes + tempBytes,
+    protectedBytes
+  };
+}
+
+async function readBrowserStorageEstimate() {
+  try {
+    const estimate = await globalThis.navigator?.storage?.estimate?.();
+    if (!estimate || typeof estimate !== "object") {
+      return { browserUsageBytes: null, browserQuotaBytes: null };
+    }
+    return {
+      browserUsageBytes: Number.isFinite(estimate.usage) && estimate.usage >= 0 ? estimate.usage : null,
+      browserQuotaBytes: Number.isFinite(estimate.quota) && estimate.quota >= 0 ? estimate.quota : null
+    };
+  } catch {
+    return { browserUsageBytes: null, browserQuotaBytes: null };
+  }
+}
+
 export function createStorageCleanerService({
   storage,
   bridge,
@@ -35,21 +73,28 @@ export function createStorageCleanerService({
     const tempScan = typeof bridge.scanTempCache === "function"
       ? await bridge.scanTempCache()
       : { itemCount: 0, totalBytes: 0, entries: [] };
+    const tempBytes = tempScan.totalBytes || 0;
+    const { usedBytes, protectedBytes } = summarizeInventoryBytes(inventory, classified, tempBytes);
+    const { browserUsageBytes, browserQuotaBytes } = await readBrowserStorageEstimate();
 
     const scanToken = uuid();
     const result = {
       scanToken,
       scannedAt: now(),
       protectedCount: classified.protectedCount,
+      usedBytes,
+      protectedBytes,
+      browserUsageBytes,
+      browserQuotaBytes,
       counts: {
         ...classified.counts,
         tempFiles: tempScan.itemCount || 0
       },
       bytes: {
         ...classified.bytes,
-        tempFiles: tempScan.totalBytes || 0
+        tempFiles: tempBytes
       },
-      totalReclaimableBytes: classified.totalReclaimableBytes + (tempScan.totalBytes || 0),
+      totalReclaimableBytes: classified.totalReclaimableBytes + tempBytes,
       plan: {
         unselectedCandidateIds: classified.unselectedCandidates.map((i) => i.assetId),
         staleCompositionIds: classified.staleCompositions.map((i) => i.assetId),
@@ -124,9 +169,14 @@ export function createStorageCleanerService({
     return summary;
   }
 
+  function getLastScan() {
+    return lastScan;
+  }
+
   return Object.freeze({
     scan,
     execute,
-    listAuditLogs
+    listAuditLogs,
+    getLastScan
   });
 }

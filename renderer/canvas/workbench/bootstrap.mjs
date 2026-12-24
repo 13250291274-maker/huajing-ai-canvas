@@ -1155,7 +1155,10 @@ export function installWorkbench(windowObject = globalThis) {
         }
         const summary = await storageCleanerService.execute({ scanToken: payload?.scanToken });
         latestCleanupScan = null;
-        shell?.setStudioData({ storageCleanupScan: null });
+        shell?.setStudioData({
+          storageCleanupScan: null,
+          storageCleanupLogs: storageCleanerService.listAuditLogs()
+        });
         shell?.setStatus(`清理完成，共释放 ${(summary.freedBytes / (1024 * 1024)).toFixed(2)} MB。`);
         return summary;
       } catch (error) {
@@ -1687,14 +1690,31 @@ export function installWorkbench(windowObject = globalThis) {
           getQueueSnapshot: () => sendMessage({ type: "GET_QUEUE_SNAPSHOT" }),
           digestBlob: desktopBridge.beginWorkbenchBackupHash ? createPortableBlobDigest(desktopBridge) : null
         });
-        storageCleanerService = createStorageCleanerService({
-          storage: featureStorage,
-          bridge: desktopBridge,
-          workbenchDb: workbenchDbClient
-        });
         shell?.setStudioData({
           autoBackupConfig: autoBackupService.readConfig(),
           autoBackupRuns: autoBackupService.listRuns()
+        });
+      }
+      if (workbenchDbClient?.listCleanupInventory) {
+        storageCleanerService = createStorageCleanerService({
+          storage: featureStorage,
+          bridge: desktopBridge || {},
+          workbenchDb: workbenchDbClient
+        });
+        shell?.setStudioData({
+          storageCleanupLogs: storageCleanerService.listAuditLogs()
+        });
+        globalThis.__jsbStorageCleanerBridge = Object.freeze({
+          scan: async () => {
+            latestCleanupScan = await storageCleanerService.scan();
+            shell?.setStudioData({
+              storageCleanupScan: latestCleanupScan,
+              storageCleanupLogs: storageCleanerService.listAuditLogs()
+            });
+            return latestCleanupScan;
+          },
+          getLastScan: () => latestCleanupScan,
+          listAuditLogs: () => storageCleanerService.listAuditLogs()
         });
       }
       void recipeBatchService.restore().then(async () => {

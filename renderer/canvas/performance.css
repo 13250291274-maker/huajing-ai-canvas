@@ -1,5 +1,6 @@
 /*
- * 杰视帮性能降级样式表：配合 effectsController 的 <html data-effects> 生效。
+ * 杰视帮性能降级样式表：配合 effectsController 的 <html data-effects>、
+ * <html data-canvas-load>、<html data-canvas-interacting> 与离屏节点标记生效。
  *
  * ── 来源标注 ──────────────────────────────────────────────────────
  * [WORK] 原始规则：reduced / off 两档降级、prefers-reduced-motion 兜底、
@@ -9,6 +10,12 @@
  *        2) off 档增加 will-change 归零，避免合成层长期占用显存；
  *        3) 保留 content-visibility 但限定 contain-intrinsic-size，
  *           防止懒加载图片在布局稳定前引发滚动条跳动。
+ * [v3.11.0] 4) 消费 data-canvas-load="heavy"|"extreme" 与 data-canvas-interacting="1"：
+ *              自动关闭高耗 GPU 样式（backdrop-filter、多层大阴影、节点 hover 变形、
+ *              连线粒子流与非必要重绘动画），同时兼容深色与浅色主题（data-jsb-theme="light"）；
+ *              严禁覆写 .react-flow__node 自身 transform，避免破坏 React Flow 定位。
+ *           5) 离屏且未选中的 .react-flow__node[data-jsb-offscreen="1"]:not(.selected)
+ *              启用 content-visibility 与动画暂停减负。
  */
 
 :root[data-effects="reduced"] *,
@@ -20,6 +27,7 @@
   animation-duration: 0.001ms !important;
   animation-iteration-count: 1 !important;
   backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 :root[data-effects="off"] *,
@@ -27,7 +35,123 @@
   animation: none !important;
   transition-duration: 0.001ms !important;
   backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   will-change: auto !important;
+}
+
+/* ── v3.11.0 大画布自适应降载（heavy / extreme）与交互瞬时降载 ── */
+:root[data-canvas-load="heavy"] *,
+:root[data-canvas-load="extreme"] *,
+:root[data-canvas-interacting="1"] * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-canvas-load="heavy"] .task-card,
+:root[data-canvas-load="heavy"] .media-node__preview,
+:root[data-canvas-load="heavy"] .text-node__editor,
+:root[data-canvas-load="heavy"] .file-node-card,
+:root[data-canvas-load="heavy"] .text-result-node,
+:root[data-canvas-load="heavy"] .canvas-toolbar,
+:root[data-canvas-load="heavy"] .react-flow__controls,
+:root[data-canvas-load="heavy"] .react-flow__minimap,
+:root[data-canvas-load="extreme"] .task-card,
+:root[data-canvas-load="extreme"] .media-node__preview,
+:root[data-canvas-load="extreme"] .text-node__editor,
+:root[data-canvas-load="extreme"] .file-node-card,
+:root[data-canvas-load="extreme"] .text-result-node,
+:root[data-canvas-load="extreme"] .canvas-toolbar,
+:root[data-canvas-load="extreme"] .react-flow__controls,
+:root[data-canvas-load="extreme"] .react-flow__minimap,
+:root[data-canvas-interacting="1"] .task-card,
+:root[data-canvas-interacting="1"] .media-node__preview,
+:root[data-canvas-interacting="1"] .text-node__editor,
+:root[data-canvas-interacting="1"] .file-node-card,
+:root[data-canvas-interacting="1"] .text-result-node {
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28) !important;
+}
+
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .task-card,
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .media-node__preview,
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .text-node__editor,
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .file-node-card,
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .text-result-node,
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .canvas-toolbar,
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .react-flow__controls,
+:root[data-jsb-theme="light"][data-canvas-load="heavy"] .react-flow__minimap,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .task-card,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .media-node__preview,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .text-node__editor,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .file-node-card,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .text-result-node,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .canvas-toolbar,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .react-flow__controls,
+:root[data-jsb-theme="light"][data-canvas-load="extreme"] .react-flow__minimap,
+:root[data-jsb-theme="light"][data-canvas-interacting="1"] .task-card,
+:root[data-jsb-theme="light"][data-canvas-interacting="1"] .media-node__preview,
+:root[data-jsb-theme="light"][data-canvas-interacting="1"] .text-node__editor,
+:root[data-jsb-theme="light"][data-canvas-interacting="1"] .file-node-card,
+:root[data-jsb-theme="light"][data-canvas-interacting="1"] .text-result-node {
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1) !important;
+}
+
+/* 仅禁内部卡片 hover 变形，严禁改写 .react-flow__node 自身 transform */
+:root[data-canvas-load="heavy"] .task-card:hover,
+:root[data-canvas-load="heavy"] .media-node__preview:hover,
+:root[data-canvas-load="heavy"] .text-node__editor:hover,
+:root[data-canvas-load="heavy"] .file-node-card:hover,
+:root[data-canvas-load="heavy"] .text-result-node:hover,
+:root[data-canvas-load="extreme"] .task-card:hover,
+:root[data-canvas-load="extreme"] .media-node__preview:hover,
+:root[data-canvas-load="extreme"] .text-node__editor:hover,
+:root[data-canvas-load="extreme"] .file-node-card:hover,
+:root[data-canvas-load="extreme"] .text-result-node:hover,
+:root[data-canvas-interacting="1"] .task-card:hover,
+:root[data-canvas-interacting="1"] .media-node__preview:hover,
+:root[data-canvas-interacting="1"] .text-node__editor:hover,
+:root[data-canvas-interacting="1"] .file-node-card:hover,
+:root[data-canvas-interacting="1"] .text-result-node:hover {
+  transform: none !important;
+}
+
+/* 关闭连线粒子流与非必要装饰动效 */
+:root[data-effects="off"] .jsb-edge-particle,
+:root[data-canvas-load="heavy"] .jsb-edge-particle,
+:root[data-canvas-load="extreme"] .jsb-edge-particle,
+:root[data-canvas-interacting="1"] .jsb-edge-particle {
+  display: none !important;
+  animation: none !important;
+}
+
+:root[data-canvas-load="heavy"] .jsb-canvas-backdrop,
+:root[data-canvas-load="extreme"] .jsb-canvas-backdrop,
+:root[data-canvas-interacting="1"] .jsb-canvas-backdrop {
+  filter: none !important;
+  animation: none !important;
+}
+
+:root[data-canvas-load="extreme"] .flow-stage *,
+:root[data-canvas-interacting="1"] .flow-stage * {
+  animation-play-state: paused !important;
+  transition: none !important;
+  will-change: auto !important;
+}
+
+:root[data-canvas-load="extreme"] .brand-website::after,
+:root[data-canvas-interacting="1"] .brand-website::after {
+  animation: none !important;
+}
+
+/* ── v3.11.0 视口外未选中画布节点渲染减负（保留 DOM 与 img.src/尺寸） ── */
+.react-flow__node[data-jsb-offscreen="1"]:not(.selected) {
+  content-visibility: auto;
+  contain-intrinsic-size: 320px 260px;
+}
+
+.react-flow__node[data-jsb-offscreen="1"]:not(.selected),
+.react-flow__node[data-jsb-offscreen="1"]:not(.selected) * {
+  animation-play-state: paused !important;
+  transition: none !important;
 }
 
 img[loading="lazy"] {

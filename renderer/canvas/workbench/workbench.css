@@ -792,3 +792,41 @@
   background: var(--bg-2);
   font-size: 12px;
 }
+
+#jsb-workbench .wb-storage-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+#jsb-workbench .wb-storage-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-1);
+  border-radius: var(--r-2);
+  background: var(--bg-0);
+}
+
+#jsb-workbench .wb-storage-stat__label {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+#jsb-workbench .wb-storage-stat__value {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-1);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  #jsb-workbench .wb-storage-stats {
+    grid-template-columns: 1fr;
+  }
+}

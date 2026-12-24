@@ -954,24 +954,55 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
     }
     section.append(autoCard);
 
-    // Phase 4: 磁盘瘦身管家卡片
+    // Phase 4 / v3.11.0: 磁盘瘦身管家卡片（已用空间、受保护资产与可安全清理体积）
     const cleanerCard = createElement(document, "section", "wb-studio-card");
     cleanerCard.setAttribute("aria-label", "磁盘瘦身管家");
     cleanerCard.append(createElement(document, "h3", "wb-studio-card__title", "磁盘瘦身管家"));
     cleanerCard.append(createElement(document, "p", "wb-content__copy",
-      "严格保护所有收藏、已交付成品、当前选中候选与原图，仅清理未选中过期候选、废弃合成预览、缩略图缓存与过期临时文件。"));
-    const scanBtn = createButton(document, "scan-reclaimable-storage", "扫描可释放空间");
+      "严格保护所有项目、收藏、已交付成品、当前选中候选、原图与 huajing-ai-canvas-agent-test 目录，仅清理未选中过期候选、废弃合成预览、缩略图缓存与过期临时文件。"));
+    const cleanerActions = createElement(document, "div", "wb-studio-actions");
+    const scanBtn = createButton(document, "scan-reclaimable-storage", "扫描空间占用");
     scanBtn.addEventListener("click", () => send("scan-reclaimable-storage", {}));
-    cleanerCard.append(scanBtn);
+    cleanerActions.append(scanBtn);
     const scan = data.storageCleanupScan;
     if (scan) {
-      const mb = ((scan.totalReclaimableBytes || 0) / (1024 * 1024)).toFixed(2);
-      cleanerCard.append(createElement(document, "p", "wb-content__copy",
-        `预计可释放 ${mb} MB（未选中候选 ${scan.counts?.unselectedCandidates || 0} 项 · 废弃预览 ${scan.counts?.staleCompositions || 0} 项 · 缩略图 ${scan.counts?.thumbnails || 0} 项 · 临时文件 ${scan.counts?.tempFiles || 0} 项；已安全豁免 ${scan.protectedCount || 0} 项受保护资产）`));
+      const formatMb = (bytes) => `${(Math.max(0, Number(bytes) || 0) / (1024 * 1024)).toFixed(2)} MB`;
       const cleanBtn = createButton(document, "execute-storage-cleanup", "一键安全瘦身", "wb-button");
       cleanBtn.disabled = (scan.totalReclaimableBytes || 0) === 0;
       cleanBtn.addEventListener("click", () => send("execute-storage-cleanup", { scanToken: scan.scanToken }));
-      cleanerCard.append(cleanBtn);
+      cleanerActions.append(cleanBtn);
+      cleanerCard.append(cleanerActions);
+
+      const statsGrid = createElement(document, "div", "wb-storage-stats");
+      const usedDisplay = scan.browserUsageBytes != null && scan.browserUsageBytes > (scan.usedBytes || 0)
+        ? `${formatMb(scan.usedBytes)}（总缓存 ${formatMb(scan.browserUsageBytes)}）`
+        : formatMb(scan.usedBytes);
+      [
+        ["已统计占用", usedDisplay],
+        ["已保护资产", `${scan.protectedCount || 0} 项（${formatMb(scan.protectedBytes)}）`],
+        ["可安全清理", formatMb(scan.totalReclaimableBytes)]
+      ].forEach(([label, value]) => {
+        const box = createElement(document, "div", "wb-storage-stat");
+        box.append(
+          createElement(document, "span", "wb-storage-stat__label", label),
+          createElement(document, "strong", "wb-storage-stat__value", value)
+        );
+        statsGrid.append(box);
+      });
+      cleanerCard.append(statsGrid);
+
+      const mb = ((scan.totalReclaimableBytes || 0) / (1024 * 1024)).toFixed(2);
+      cleanerCard.append(createElement(document, "p", "wb-content__copy",
+        `可安全释放 ${mb} MB（未选中候选 ${scan.counts?.unselectedCandidates || 0} 项 · 废弃预览 ${scan.counts?.staleCompositions || 0} 项 · 缩略图 ${scan.counts?.thumbnails || 0} 项 · 临时文件 ${scan.counts?.tempFiles || 0} 项；已安全豁免 ${scan.protectedCount || 0} 项受保护资产）`));
+    } else {
+      cleanerCard.append(cleanerActions);
+    }
+    const cleanupLogs = Array.isArray(data.storageCleanupLogs) ? data.storageCleanupLogs : [];
+    if (cleanupLogs.length) {
+      const latestLog = cleanupLogs[0];
+      const freedMb = ((latestLog.freedBytes || 0) / (1024 * 1024)).toFixed(2);
+      cleanerCard.append(createElement(document, "p", "wb-content__copy",
+        `最近清理：释放 ${freedMb} MB（候选/预览 ${latestLog.deletedAssets || 0} 项 · 缩略图 ${latestLog.deletedThumbnails || 0} 项 · 临时文件 ${latestLog.deletedTempFiles || 0} 项）`));
     }
     section.append(cleanerCard);
     container.append(section);
