@@ -45,7 +45,7 @@ async function cleanupSmoke({ child, childError, sockets, userData }) {
   await childExit;
 
   if (userData) {
-    await fs.promises.rm(userData, { recursive: true, force: true });
+    await fs.promises.rm(userData, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 }
 

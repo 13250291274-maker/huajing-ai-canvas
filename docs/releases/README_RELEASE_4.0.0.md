@@ -17,15 +17,17 @@
 
 | 指标项 | 3.11.0 / 3.11.1 基线 | 4.0.0 实测 | 变化 |
 | :-- | :-- | :-- | :-- |
+| Windows NSIS 安装包体积 | 139.18 MB (`3.11.0`) | **102.61 MB (`4.0.0`)** | **-36.57 MB（-26.3%）** |
 | 内置静态图片体积 | 33.68 MB | **3.23 MB** | **-30.45 MB（-90.4%）** |
 | CSS 总体积（含旧版预构建 `index-BnKmHxkv.css` 37 KB） | 476.9 KB / 18 文件 | **311.5 KB / 16 文件**（手写 CSS **274.6 KB**） | **-165.4 KB（-34.7%）** |
 | Design Token 源 | 8 份样式表各自覆盖 | **唯一 `tokens.css`** | 收敛为 1 份 |
 | `background.js` 源码化构建 | 手改 17,679 行产物 | **20 个 `background-src/` ESM 模块 + 漂移校验** | 100% 源码构建 |
 | 画布新内核 | 无源码预构建单包 | **`canvas-app/` 源码化 + `canvasEngine=next` 并行切换** | 零 DOM 观察器 / 零原型补丁 |
 | 自动化测试资产 | 1,707 项 / 191 文件 | **1,742 项 / 201 文件（0 失败）** | +35 项 / +10 文件 |
+| Electron 真机冒烟（源码态 + `dist/win-unpacked` 打包态） | 无 | **双模式 15/15 全部通过，零控制台错误** | 新增真机验证 |
 | Playwright 视觉回归（5 场景 × 深/浅） | 无 | **10/10 通过，最大像素差异 0.17%，零漏色** | 新增门禁 |
 
-> **说明**：剩余 37.0 KB 预构建旧版 CSS（`assets/index-BnKmHxkv.css`）与旧版预构建 JS 绑定，待后续 `4.1` 将 `canvasEngine=next` 设为默认并下线 `legacy` 内核后随旧包整体退役，届时总 CSS 将进一步降至 ~200 KB 以下。本地环境未预装 `node_modules/electron/dist/electron.exe`，Electron 实机打包冒烟（`smoke-core.cjs`）由 `.github/workflows/nightly.yml` 在 `windows-latest` 执行。
+> **说明**：剩余 37.0 KB 预构建旧版 CSS（`assets/index-BnKmHxkv.css`）与旧版预构建 JS 绑定，待后续 `4.1` 将 `canvasEngine=next` 设为默认并下线 `legacy` 内核后随旧包整体退役，届时总 CSS 将进一步降至 ~200 KB 以下。
 
 ## 兼容性保障
 

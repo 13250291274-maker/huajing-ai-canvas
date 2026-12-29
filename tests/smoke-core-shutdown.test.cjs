@@ -99,9 +99,11 @@ test('smoke-core reads the DevTools port from its isolated profile', () => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'jsb-smoke-devtools-'));
   try {
     fs.writeFileSync(path.join(userData, 'DevToolsActivePort'), '51337\n/devtools/browser/test\n');
-    const { readDevToolsPort } = require('../smoke-core.cjs');
+    const { parseDevToolsPortFromLog, readDevToolsPort } = require('../smoke-core.cjs');
     assert.equal(readDevToolsPort(userData), 51337);
     assert.equal(readDevToolsPort(path.join(userData, 'missing')), null);
+    assert.equal(parseDevToolsPortFromLog('DevTools listening on ws://127.0.0.1:51730/devtools/browser/abc'), 51730);
+    assert.equal(parseDevToolsPortFromLog('no port here'), null);
   } finally {
     fs.rmSync(userData, { recursive: true, force: true });
   }

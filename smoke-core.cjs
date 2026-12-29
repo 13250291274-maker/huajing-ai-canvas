@@ -24,11 +24,20 @@ function readDevToolsPort(userData) {
   }
 }
 
-async function listTargets(userData, isChildUnavailable) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+function parseDevToolsPortFromLog(text) {
+  const match = String(text || '').match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+  if (!match) return null;
+  const port = Number(match[1]);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+}
+
+async function listTargets(userData, isChildUnavailable, { appPath = null, getLog = null } = {}) {
+  for (let attempt = 0; attempt < 25; attempt += 1) {
     if (isChildUnavailable?.()) return null;
     try {
-      const port = readDevToolsPort(userData);
+      const port = readDevToolsPort(userData)
+        || (appPath ? readDevToolsPort(path.join(appPath, 'data', 'profile')) : null)
+        || (typeof getLog === 'function' ? parseDevToolsPortFromLog(getLog()) : null);
       if (port) {
         const response = await fetch(`http://127.0.0.1:${port}/json/list`);
         const targets = await response.json();
@@ -134,7 +143,10 @@ async function runSmoke(appPath = process.argv[2] || ROOT) {
     child.stdout?.on('data', (chunk) => { log += String(chunk); });
     child.stderr?.on('data', (chunk) => { log += String(chunk); });
 
-    const targets = await listTargets(userData, () => childError || childExit);
+    const targets = await listTargets(userData, () => childError || childExit, {
+      appPath: isPackaged ? appPath : null,
+      getLog: () => log
+    });
     if (!targets) {
       console.log('SMOKE FAIL: 没能连上调试端口或找不到画布页面');
       if (childError) console.log(`SMOKE ERROR: ${childError.message}`);
@@ -233,4 +245,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { readDevToolsPort, runSmoke };
+module.exports = { parseDevToolsPortFromLog, readDevToolsPort, runSmoke };
