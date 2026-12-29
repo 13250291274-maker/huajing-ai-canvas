@@ -1,6 +1,8 @@
 # 画境 AI 画布（Huajing AI Canvas）
 
-**3.11.1（当前版本）**　[4.0 路线 P0 工程护栏：CI、静态检查、类型门禁与指标度量](docs/releases/README_RELEASE_3.11.1.md)　|　[完整更新日志](CHANGELOG.md)　|　[4.0 升级方案](docs/release-4.0.0/huajing-4.0-upgrade-plan.md)
+**3.12.0（当前版本）**　[4.0 路线 P1 后台去产物化、数据库模块化与漂移门禁](docs/releases/README_RELEASE_3.12.0.md)　|　[完整更新日志](CHANGELOG.md)　|　[4.0 升级方案](docs/release-4.0.0/huajing-4.0-upgrade-plan.md)
+
+**3.11.1**　[4.0 路线 P0 工程护栏：CI、静态检查、类型门禁与指标度量](docs/releases/README_RELEASE_3.11.1.md)
 
 **3.11.0**　[大画布自适应降载、离屏节点减负与本地缓存占用统计](docs/releases/README_RELEASE_3.11.0.md)
 
@@ -113,6 +115,7 @@
 所有历史版本的发布说明、测试记录与升级方案均已归档至 `docs/` 目录，完整时间线见 [CHANGELOG.md](CHANGELOG.md)：
 
 - **4.0 升级方案**：[3.11.0 → 4.0 升级方案](docs/release-4.0.0/huajing-4.0-upgrade-plan.md)
+- **v3.12.0**：[v3.12.0 更新说明](docs/releases/README_RELEASE_3.12.0.md)
 - **v3.11.1**：[v3.11.1 更新说明](docs/releases/README_RELEASE_3.11.1.md)
 - **v3.11.0**：[v3.11.0 更新说明](docs/releases/README_RELEASE_3.11.0.md)
 - **v3.10.0**：[v3.10.0 更新说明](docs/releases/README_RELEASE_3.10.0.md)
@@ -133,6 +136,7 @@
 
 ```bash
 npm ci
+npm run build:background:check
 npm test
 npm run verify-release
 npm run lint

@@ -46,7 +46,7 @@ export default [
       'mobile/**',
       'integrations/**',
       'renderer/canvas/assets/**',
-      // P1 后台去产物化之前，background.js 仍为上游 esbuild 打包产物；P1 还原源码后移除此排除项
+      // 由 background-src/ 通过 esbuild 生成的构建产物，源码校验已覆盖 background-src/**
       'renderer/canvas/background.js'
     ]
   },
@@ -108,9 +108,10 @@ export default [
     },
     rules: CORE_RULES
   },
-  // 渲染层工作台与后台 ESM 模块
+  // 渲染层工作台与后台 ESM 模块（含 background-src 后台源码）
   {
     files: [
+      'background-src/**/*.js',
       'renderer/canvas/workbench/**/*.mjs',
       'renderer/canvas/background/**/*.{js,mjs}',
       'renderer/canvas/desktop-*.js',

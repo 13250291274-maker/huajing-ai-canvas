@@ -1,0 +1,20 @@
+
+import "./runtime/policies.js";
+import "./domain/queueCore.js";
+import "./domain/graph.js";
+import "./domain/resultText.js";
+import "./integration/geminiMirrorSession.js";
+import "./integration/agentTestFlow.js";
+import "./integration/taskFlow.js";
+import "./shared/protocol.js";
+import "./storage/database.js";
+import "./storage/projectRepository.js";
+import "./shared/chatopensMirror.js";
+import "./background/tabRegistry.js";
+import "./background/chatOpensBridge.js";
+import "./background/failureAndMetrics.js";
+import "./background/taskScheduler.js";
+import "./background/imageFetchAndVariants.js";
+import "./background/promptEnhancerBridge.js";
+import "./background/workbenchRpcAndRouter.js";
+import "./background/lifecycleWatchdog.js";

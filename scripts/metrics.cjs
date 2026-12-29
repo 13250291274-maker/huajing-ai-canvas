@@ -58,18 +58,37 @@ function collectMetrics(root = DEFAULT_ROOT) {
   const pkgPath = path.join(root, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const canvasRoot = path.join(root, 'renderer', 'canvas');
+  const backgroundSrcRoot = path.join(root, 'background-src');
   const srcRoot = path.join(root, 'src');
   const testsRoot = path.join(root, 'tests');
   const assetsRoot = path.join(canvasRoot, 'assets');
 
-  // 1. 手写 JS/MJS 文件（排除 renderer/canvas/assets 预构建产物）
+  // 1. 手写 JS/MJS 文件（排除 renderer/canvas/assets 预构建产物；若 background.js 已源码生成则改计 background-src/）
+  const backgroundPath = path.join(canvasRoot, 'background.js');
+  let backgroundLines = 0;
+  let backgroundSourceMarkers = 0;
+  let backgroundGeneratedHeader = false;
+  if (fs.existsSync(backgroundPath)) {
+    const bgText = fs.readFileSync(backgroundPath, 'utf8');
+    backgroundLines = countLines(bgText);
+    backgroundSourceMarkers = countMatches(bgText, /^\/\/ (?:src|node_modules)\/\S+/gm);
+    backgroundGeneratedHeader = /^\/\/ GENERATED\b/m.test(bgText.slice(0, 512));
+  }
+
   const handwrittenFiles = [
     ...walkFiles(srcRoot, {
       predicate: (_, name) => name.endsWith('.js') || name.endsWith('.mjs')
     }),
+    ...walkFiles(backgroundSrcRoot, {
+      predicate: (_, name) => name.endsWith('.js') || name.endsWith('.mjs')
+    }),
     ...walkFiles(canvasRoot, {
       skipDir: (name, full) => SKIP_DIRS.has(name) || path.resolve(full) === path.resolve(assetsRoot),
-      predicate: (_, name) => name.endsWith('.js') || name.endsWith('.mjs')
+      predicate: (full, name) => {
+        if (!(name.endsWith('.js') || name.endsWith('.mjs'))) return false;
+        if (backgroundGeneratedHeader && path.resolve(full) === path.resolve(backgroundPath)) return false;
+        return true;
+      }
     })
   ];
 
@@ -107,17 +126,6 @@ function collectMetrics(root = DEFAULT_ROOT) {
   fileLineEntries.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
 
   // 2. 产物代码度量（background.js 与预构建 assets/*.js）
-  const backgroundPath = path.join(canvasRoot, 'background.js');
-  let backgroundLines = 0;
-  let backgroundSourceMarkers = 0;
-  let backgroundGeneratedHeader = false;
-  if (fs.existsSync(backgroundPath)) {
-    const bgText = fs.readFileSync(backgroundPath, 'utf8');
-    backgroundLines = countLines(bgText);
-    backgroundSourceMarkers = countMatches(bgText, /^\/\/ (?:src|node_modules)\/\S+/gm);
-    backgroundGeneratedHeader = /^\/\/ GENERATED\b/m.test(bgText.slice(0, 512));
-  }
-
   const prebuiltJsFiles = walkFiles(assetsRoot, {
     predicate: (_, name) => name.endsWith('.js')
   });

@@ -293,6 +293,7 @@ test('watchdog releases the scheduler lock before recovering a stale task', asyn
   const schedulerWrites = createSerialQueue();
   const context = {
     queue: { waiting: [orphanWaitingKey], running: [staleKey], failed: {}, completed: [] },
+    setQueue(next) { context.queue = next; },
     pendingScopes: new Map(),
     runningStartedAt: new Map(),
     TASK_TIMEOUT_MS: 90 * 60 * 1000,

@@ -54,7 +54,7 @@ async function create({ mode = 'text', count = 5, url, failAck = false } = {}) {
   vm.runInContext([
     read('taskPromptPolicy.js'), 'const { composeTaskPrompt } = globalThis.__jsbTaskPromptPolicy;',
     section('function makeId(prefix)', 'function isGeminiMirrorConversationUrl('),
-    section('function decodeBase64(base64, mimeType)', '// src/shared/protocol.ts'),
+    section('function decodeBase64(base64, mimeType)', '// background-src/shared/protocol.js'),
     section('function taskResultMetadata(', 'async function removeActiveScope('),
     section('const geminiBrowserRuns = ', 'async function executeTask('),
     section('async function handlePageTaskMessage(', 'function isAllowedGeneratedImageUrl(')

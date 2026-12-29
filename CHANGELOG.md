@@ -11,6 +11,29 @@
 
 ---
 
+## [3.12.0] - 2026-12-29
+
+> **4.0 升级路线 P1｜后台去产物化、数据层模块化与潜伏缺陷修复（无新增业务功能，DB/备份版本不变）**
+
+### Added
+- 新增 `background-src/` 后台 ESM 源码目录（20 个模块）与 `scripts/build-background.cjs` 构建脚本，移除手改产物中的 6,200 行内联 Dexie，改为由 `dexie@4.4.5` + `esbuild@0.28.2` 确定性构建 `renderer/canvas/background.js`。
+- `scripts/verify-release.cjs` 新增 `background.js` 字节级产物漂移校验。
+- 新增 `renderer/canvas/workbench/storage/migrations/` 版本化迁移注册表（v1 / v5 / v6 / v7 / v8）与 `repositories/` 6 个零耦合存储域仓储。
+- 新增 `tests/build-background.test.cjs`、`tests/background-src-modules.test.cjs` 与 `tests/workbench-migrations.test.cjs`（直接 ESM + `fake-indexeddb` 行为测试与迁移/缺陷回归测试）。
+- 更新 `docs/release-4.0.0/huajing-4.0-upgrade-plan.md` 记录已拍板决策（D1 不接入官方 API；D2–D5 按推荐推进）。
+
+### Changed
+- 将后台 4,300 行 `serviceWorker` 拆分为 `taskScheduler`、`workbenchRpcAndRouter`、`promptEnhancerBridge`、`lifecycleWatchdog`、`imageFetchAndVariants`、`failureAndMetrics` 6 个职责模块。
+- 将 `workbenchDb.mjs` 从 4,929 行精简至 2,793 行门面层，对外 RPC 与存储契约保持 100% 兼容。
+- 同步 `package.json`、`package-lock.json`、`renderer/canvas/manifest.json`、`renderer/canvas/BUILD_INFO.json` 至 `3.12.0`，并收紧 `.eslint-baseline.json`（78 → 74）。
+
+### Fixed
+- 修复 `renderer/canvas/workbench/bootstrap.mjs` 导出配方引用未定义 `documentObject` 的 `ReferenceError`。
+- 修复 `galleryCatalogRepo.mjs`（原 `workbenchDb.mjs`）`findStaleProjectIndexes` 错误回调遗漏 `abort` 形参的 `ReferenceError`。
+- 修复 `background-src/background/taskScheduler.js` `executeTask` 异常处理分支误引用未定义 `message` 的 `ReferenceError`。
+
+---
+
 ## [3.11.1] - 2026-12-28
 
 > **4.0 升级路线 P0｜工程护栏（纯工程质量与发版基础设施升级，无业务运行时改动）**

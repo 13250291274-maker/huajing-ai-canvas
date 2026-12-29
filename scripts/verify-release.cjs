@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { checkBackgroundDrift } = require('./build-background.cjs');
 
 const root = process.cwd();
 const canvasRoot = path.join(root, 'renderer', 'canvas');
@@ -49,7 +50,7 @@ function compareVersion(label, actual, expected) {
   }
 }
 
-function main() {
+async function main() {
   const packageJson = readJson('package.json');
   const version = packageJson.version;
   if (typeof version !== 'string' || !version.trim()) {
@@ -84,18 +85,22 @@ function main() {
     errors.push(`BUILD_INFO.json files do not match actual canvas files (${details.join('; ')})`);
   }
 
+  const drift = await checkBackgroundDrift(root);
+  if (!drift.ok) {
+    errors.push(drift.reason);
+  }
+
   if (errors.length) {
     for (const error of errors) console.error(`verify-release: ${error}`);
     process.exitCode = 1;
     return;
   }
 
-  console.log(`verify-release: release metadata verified (${version}; ${actualFiles.length} canvas files)`);
+  const driftNote = drift.skipped ? '' : '; background drift check passed';
+  console.log(`verify-release: release metadata verified (${version}; ${actualFiles.length} canvas files${driftNote})`);
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error) => {
   console.error(`verify-release: ${error.message}`);
   process.exitCode = 1;
-}
+});

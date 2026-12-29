@@ -1325,12 +1325,12 @@ export function installWorkbench(windowObject = globalThis) {
         } else if (action === "export-creation-recipe") {
           const json = await recipeBatchService.exportRecipe(payload?.recipeId);
           const fileName = `${payload?.recipeId || "recipe"}.huajing-recipe.json`;
-          if (typeof Blob === "function" && typeof URL?.createObjectURL === "function" && documentObject?.createElement) {
+          if (typeof Blob === "function" && typeof URL?.createObjectURL === "function" && document?.createElement) {
             const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-            const link = documentObject.createElement("a");
+            const link = document.createElement("a");
             link.href = url;
             link.download = fileName;
-            documentObject.body?.appendChild?.(link);
+            document.body?.appendChild?.(link);
             link.click();
             link.remove?.();
             setTimeout(() => URL.revokeObjectURL?.(url), 1000);

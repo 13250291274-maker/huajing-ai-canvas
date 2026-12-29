@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "note": "P0 存量基线：只允许持平或减少，禁止新增违规。",
-  "totalIssues": 78,
+  "totalIssues": 74,
   "files": {
     "renderer/canvas/canvasHooks.js": {
       "no-unused-vars": 2
@@ -22,7 +22,6 @@
       "no-unused-vars": 1
     },
     "renderer/canvas/workbench/bootstrap.mjs": {
-      "no-undef": 3,
       "no-unused-vars": 2
     },
     "renderer/canvas/workbench/domain/workflowTemplate.mjs": {
@@ -39,9 +38,6 @@
     },
     "renderer/canvas/workbench/storage/portableBackupService.mjs": {
       "no-unused-vars": 1
-    },
-    "renderer/canvas/workbench/storage/workbenchDb.mjs": {
-      "no-undef": 1
     },
     "renderer/canvas/workbench/ui/assistantPanel.mjs": {
       "no-unused-vars": 2

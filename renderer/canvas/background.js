@@ -1,20 +1,26 @@
+// GENERATED - DO NOT EDIT DIRECTLY.
+// Source: background-src/ | Rebuild: npm run build:background
+
 import "./background/policies.js";
 import "./batchCreatePolicy.js";
 import "./sliceLayoutPolicy.js";
 import "./sliceBatchPolicy.js";
 import "./sliceBatchStore.js";
+import { jsbDiagWrite, jsbReturnTraceWrite, jsbFailureDiagWrite, readDiagnostics, readReturnTraceDiagnostics, readFailureDiagnostics, flushDiagnosticsNow } from "./background/diagnostics.js";
 import { canPrepareAgentTestTask, createAgentTestApprovalRegistry } from "./background/agentTestApprovalPolicy.mjs";
+import { createTaskScopeKey, parseTaskScopeKey } from "./background/taskScope.js";
+import { KeyedSerialQueue } from "./background/serialQueue.js";
+import { TaskTabGrouper } from "./background/tabGroup.js";
+import { collectCompatibilityInfo } from "./background/compat.js";
+import { fetchBlobWithBudget } from "./background/network.js";
 import { createWorkbenchDb, handleWorkbenchDbReadRequest, handleWorkbenchDbRpcRequest, handleWorkbenchAssetReadRequest, handleWorkbenchFavoriteBlobWriteRequest, handleWorkbenchFavoriteBlobReadRequest, handleWorkbenchFavoriteBlobAbortRequest, handleWorkbenchRefinementAssetWriteRequest, handleWorkbenchRefinementAssetReadRequest, handleWorkbenchRefinementAssetAbortRequest, handleWorkbenchCreativeAssetWriteRequest, handleWorkbenchCreativeAssetReadRequest, handleWorkbenchCreativeAssetAbortRequest, handleWorkbenchTaskRunQuery } from "./workbench/storage/workbenchDb.mjs";
 import { buildBatchProject } from "./workbench/domain/batchProjectGraph.mjs";
 import { createBatchProjectCommandHandler } from "./workbench/domain/batchProjectCreate.mjs";
 import { createRefinementProjectCommandHandler } from "./workbench/domain/refinementProjectCreate.mjs";
 import { createRefinementCompositionBridge } from "./workbench/domain/refinementCompositionBridge.mjs";
-import { jsbDiagWrite, jsbReturnTraceWrite, jsbFailureDiagWrite, flushDiagnosticsNow, readDiagnostics, readReturnTraceDiagnostics, readFailureDiagnostics } from "./background/diagnostics.js";
-import { fetchBlobWithBudget } from "./background/network.js";
-import { KeyedSerialQueue } from "./background/serialQueue.js";
-import { TaskTabGrouper } from "./background/tabGroup.js";
-import { createTaskScopeKey, parseTaskScopeKey } from "./background/taskScope.js";
 import { createTaskNotificationId, notificationIdToCanvasUrl } from "./background/notificationTarget.js";
+
+// background-src/runtime/policies.js
 const resultDeliveryPolicy = globalThis.__jsbResultDeliveryPolicy;
 const { composeTaskPrompt } = globalThis.__jsbTaskPromptPolicy;
 const promptEnhancerPolicy = globalThis.__jsbPromptEnhancerPolicy;
@@ -36,7 +42,916 @@ function composeAspectVariantPrompt(task, connectedText, ratio, transparentBackg
   });
 }
 
-import { collectCompatibilityInfo } from "./background/compat.js";
+// background-src/domain/queueCore.js
+// 有效并发解析统一入口：策略缺失时按「配置值」兜底，绝不默默退回单任务串行。
+function resolveEffectiveConcurrency(options) {
+  const source = options || {};
+  const policy = globalThis.__jsbFeaturesPolicy;
+  if (policy?.resolveEffectiveConcurrency) return policy.resolveEffectiveConcurrency(source);
+  const configured = Number(source.configured);
+  return Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : 1;
+}
+
+function emptyQueue() {
+  return { waiting: [], running: [], completed: [], failed: {} };
+}
+
+/** 队列完成记录最多保留的条数，避免快照无限膨胀。 */
+const COMPLETED_HISTORY_LIMIT = 200;
+
+function advanceQueueWithConcurrency(queueState, effectiveConcurrency) {
+  return queuePolicy.advanceQueue(queueState, effectiveConcurrency);
+}
+
+// background-src/domain/graph.js
+function makeId(prefix) {
+  return `${prefix}-${crypto.randomUUID()}`;
+}
+function findNode(graph, id) {
+  const node = graph.nodes.find((candidate) => candidate.id === id);
+  if (!node) throw new Error(`\u627E\u4E0D\u5230\u8282\u70B9\uFF1A${id}`);
+  return node;
+}
+function findTask(graph, id) {
+  const node = findNode(graph, id);
+  if (node.kind !== "task") throw new Error(`\u8282\u70B9\u4E0D\u662F\u4EFB\u52A1\uFF1A${id}`);
+  return node;
+}
+function getTaskInputs(graph, taskId) {
+  const task = findTask(graph, taskId);
+  let imageIndex = 0;
+  let textIndex = 0;
+  let fileIndex = 0;
+  const inputs = [];
+  for (const edgeId of task.inputEdgeOrder) {
+    const edge = graph.edges.find((candidate) => candidate.id === edgeId && candidate.target === taskId);
+    if (!edge) continue;
+    const node = findNode(graph, edge.source);
+    if (node.kind === "task") continue;
+    if (node.kind === "file") {
+      fileIndex += 1;
+      inputs.push({ edgeId, node, label: `\u6587\u4EF6${fileIndex}` });
+      continue;
+    }
+    if (node.kind === "text" || node.kind === "text_result") {
+      textIndex += 1;
+      inputs.push({ edgeId, node, label: `\u6587\u5B57${textIndex}` });
+      continue;
+    }
+    imageIndex += 1;
+    inputs.push({ edgeId, node, label: `\u56FE\u7247${imageIndex}` });
+  }
+  return inputs;
+}
+function appendResult(graph, taskId, imageAssetId) {
+  const task = findTask(graph, taskId);
+  const existingResults = graph.edges.filter(
+    (edge) => edge.source === taskId && edge.kind === "output"
+  ).length;
+  const resultId = makeId("result");
+  const result = {
+    id: resultId,
+    kind: "result",
+    assetId: imageAssetId,
+    taskId,
+    title: `\u751F\u6210\u7ED3\u679C ${existingResults + 1}`,
+    position: { x: task.position.x + 560, y: task.position.y + existingResults * 260 }
+  };
+  return {
+    ...graph,
+    nodes: [...graph.nodes, result],
+    edges: [
+      ...graph.edges,
+      { id: makeId("edge"), source: taskId, target: resultId, kind: "output" }
+    ]
+  };
+}
+
+// background-src/domain/resultText.js
+function compactText(text) {
+  return text.replace(/\s+/g, " ").trim();
+}
+function isImageOnlyAcknowledgement(text) {
+  const compact = compactText(text);
+  if (!compact || compact.length > 300) return false;
+  return /^(?:已按.{0,20}(?:要求|指示).{0,12}(?:处理|修改|生成)?完成|已完成(?:本次)?(?:处理|修改|生成)?|已为你(?:完成|生成|修改|处理)|(?:图片|图像|生成|修改|处理)(?:已)?完成)(?:[：:，,。.!！\s]|$)/.test(compact);
+}
+function normalizeResultText(text, hasImages, provider) {
+  const trimmed = text?.trim() ?? "";
+  if (globalThis.__jsbChatOpensPolicy?.isTemporaryProgressText({ provider, text: trimmed })) return "";
+  if (!hasImages) return trimmed;
+  if (compactText(trimmed).length <= 2 || isImageOnlyAcknowledgement(trimmed)) return "";
+  return trimmed;
+}
+
+// background-src/integration/geminiMirrorSession.js
+function resolveTaskConversationUrl(message, senderUrl) {
+  if (message.type === "TASK_ERROR" && message.reason === "conversation_unavailable") {
+    return void 0;
+  }
+  return providerIdForUrl(senderUrl) ? senderUrl : message.conversationUrl;
+}
+function resolveExecutionConversationUrl(graph, task) {
+  const isTemp = (url) => Boolean(url) && (
+    globalThis.__jsbChatOpensPolicy?.isTemporaryConversationUrl?.(url) === true
+    || /^https:\/\/[^/]+\/c\/local-/i.test(String(url))
+  );
+  if (task.conversationUrl && !isTemp(task.conversationUrl)) return task.conversationUrl;
+  if (!task.conversationParentTaskId) return void 0;
+  const parent = graph.nodes.find(
+    (node) => node.id === task.conversationParentTaskId && node.kind === "task"
+  );
+  return parent?.conversationUrl && !isTemp(parent.conversationUrl) ? parent.conversationUrl : void 0;
+}
+function isGeminiMirrorConversationUrl(url, title = "") {
+  try {
+    const parsed = new URL(url);
+    const isGeminiTitle = /gemini/i.test(String(title)) && !/镜像/.test(String(title));
+    const isVehicleSelectionPage = /^\/Web\/List\.html$/i.test(parsed.pathname);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.port
+      && isChatOpensHostname(parsed.hostname)
+      && !isVehicleSelectionPage
+      && (/^\/app(?:\/|$)/i.test(parsed.pathname) || isGeminiTitle);
+  } catch {
+    return false;
+  }
+}
+function isGeminiMirrorConversationTab(tab) {
+  const title = String(tab?.title || "");
+  const isGeminiMirrorSession = tab?.siteId === "geminiMirror";
+  const isGeminiChatOpensSession = tab?.siteId === "chatopens" && /gemini/i.test(title) && !/镜像/.test(title);
+  return (isGeminiMirrorSession || isGeminiChatOpensSession)
+    && isGeminiMirrorConversationUrl(tab?.url, title);
+}
+async function getSavedGeminiMirrorSession() {
+  const stored = await chrome.storage.local.get("geminiMirrorSession");
+  const session = stored.geminiMirrorSession;
+  const title = typeof session?.title === "string" ? session.title : "";
+  return typeof session?.url === "string" && isGeminiMirrorConversationUrl(session.url, title)
+    ? { url: session.url, title }
+    : null;
+}
+async function rememberGeminiMirrorSession(tab) {
+  if (!isGeminiMirrorConversationTab(tab)) return false;
+  await chrome.storage.local.set({ geminiMirrorSession: { url: tab.url, title: String(tab.title || "") } });
+  return true;
+}
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (changeInfo.status === "complete") void rememberGeminiMirrorSession(tab).catch(() => {});
+});
+async function openGeminiMirrorTab(active = true) {
+  const tabs = await chrome.tabs.query({});
+  const saved = await getSavedGeminiMirrorSession();
+  const conversations = tabs.filter(isGeminiMirrorConversationTab);
+  const selected = conversations.find((tab) => saved && tab.url === saved.url)
+    ?? conversations.find((tab) => tab.active)
+    ?? conversations.at(-1);
+  if (selected) {
+    await rememberGeminiMirrorSession(selected);
+    if (active && selected.active !== true) await chrome.tabs.update(selected.id, { active: true });
+    return { opened: false, reused: true, tabId: selected.id, url: selected.url };
+  }
+  const url = saved?.url ?? "https://www.chatopens.net/Web/List.html";
+  const existing = saved ? null : tabs.find((tab) => tab.siteId === "geminiMirror");
+  if (existing) {
+    if (active && existing.active !== true) await chrome.tabs.update(existing.id, { active: true });
+    return { opened: false, reused: true, tabId: existing.id, url: existing.url };
+  }
+  const tab = await chrome.tabs.create({ url, active, siteId: "geminiMirror" });
+  return { opened: true, reused: false, tabId: tab?.id, url: tab?.url ?? url };
+}
+async function resolveGeminiMirrorConversationUrl(savedUrl) {
+  const tabs = await chrome.tabs.query({});
+  const conversations = tabs.filter(isGeminiMirrorConversationTab);
+  const selected = conversations.find((tab) => savedUrl && tab.url === savedUrl)
+    ?? conversations.find((tab) => tab.active)
+    ?? conversations.at(-1);
+  if (!selected) {
+    const savedSession = await getSavedGeminiMirrorSession();
+    if (savedSession) return savedSession.url;
+    jsbDiagWrite("bg", "Gemini 镜像会话路由未找到可用会话", {
+      tabCount: tabs.length,
+      tabSummary: tabs.slice(0, 20).map((tab) => {
+        let isChatOpensPage = false;
+        let pathname = "";
+        try {
+          const parsed = new URL(tab.url);
+          isChatOpensPage = parsed.protocol === "https:" && isChatOpensHostname(parsed.hostname);
+          pathname = parsed.pathname;
+        } catch {}
+        const siteId = typeof tab.siteId === "string" ? tab.siteId : "";
+        const isAppPath = /^\/app(?:\/|$)/i.test(pathname);
+        const isVehicleSelectionPage = /^\/Web\/List\.html$/i.test(pathname);
+        const isGeminiTitle = /gemini/i.test(String(tab.title || "")) && !/镜像/.test(String(tab.title || ""));
+        return [
+          Number.isInteger(tab.id) ? tab.id : "",
+          siteId,
+          tab.active === true ? 1 : 0,
+          isChatOpensPage ? 1 : 0,
+          isAppPath ? 1 : 0,
+          isVehicleSelectionPage ? 1 : 0,
+          isGeminiTitle ? 1 : 0
+        ].join("|");
+      })
+    });
+    throw new Error("请先点击“Gemini 镜像”入口，在选车页选车并进入 Gemini 对话后再运行任务");
+  }
+  return selected.url;
+}
+async function resolveExecutionMirrorRoot(task, savedUrl) {
+  const taskProviderKey = task ? `taskAiProvider:${task.id}` : "";
+  const mirrorKey = task ? `taskMirror:${task.id}` : "";
+  const legacyKey = task ? `taskProvider:${task.id}` : "";
+  const stored = await chrome.storage.local.get([taskProviderKey, mirrorKey, legacyKey, "preferredAiProvider"]);
+  const selectedProvider = stored[taskProviderKey];
+  if (selectedProvider === "geminiMirror") return resolveGeminiMirrorConversationUrl(savedUrl);
+  if (selectedProvider === "gemini" || selectedProvider === "chatgpt") {
+    return globalThis.__jsbAiProviderPolicy?.rootForProvider(selectedProvider);
+  }
+  if (selectedProvider === "chatopens" || selectedProvider === "chatopensWork") {
+    const mirror = stored[mirrorKey];
+    return CHATOPENS_MIRROR_ROOTS[mirror] ?? await preferredMirrorRoot();
+  }
+  // Existing per-task mirror choices stay attached to ChatOpens and never share the new platform setting.
+  const mirror = stored[mirrorKey];
+  if (CHATOPENS_MIRROR_ROOTS[mirror]) return CHATOPENS_MIRROR_ROOTS[mirror];
+  const legacy = stored[legacyKey];
+  if (legacy === "chatopens") return await preferredMirrorRoot();
+  if (CHATOPENS_MIRROR_ROOTS[legacy]) return CHATOPENS_MIRROR_ROOTS[legacy];
+  if (stored.preferredAiProvider === "geminiMirror") return resolveGeminiMirrorConversationUrl(savedUrl);
+  return preferredAiProviderRoot(stored.preferredAiProvider);
+}
+async function resolveTaskExecutionUrl(graph, task) {
+  const savedUrl = resolveExecutionConversationUrl(graph, task);
+  const selection = task ? await chrome.storage.local.get(`taskAiProvider:${task.id}`) : {};
+  const selectedProvider = selection?.[`taskAiProvider:${task.id}`];
+  if (selectedProvider === "geminiMirror") return resolveExecutionMirrorRoot(task, savedUrl);
+  if (["chatopens", "chatopensWork", "gemini", "chatgpt"].includes(selectedProvider)) {
+    const expectedProvider = selectedProvider === "chatopensWork" ? "chatopens" : selectedProvider;
+    if (providerIdForUrl(savedUrl) === expectedProvider) return savedUrl;
+    return resolveExecutionMirrorRoot(task);
+  }
+  return savedUrl ?? resolveExecutionMirrorRoot(task);
+}
+async function taskUsesGeminiMirrorSession(task) {
+  if (!task?.id) return false;
+  const stored = await chrome.storage.local.get([
+    `taskAiProvider:${task.id}`, `taskMirror:${task.id}`, `taskProvider:${task.id}`, "preferredAiProvider"
+  ]);
+  const selectedProvider = stored[`taskAiProvider:${task.id}`];
+  if (selectedProvider) return selectedProvider === "geminiMirror";
+  if (CHATOPENS_MIRROR_ROOTS[stored[`taskMirror:${task.id}`]]) return false;
+  const legacy = stored[`taskProvider:${task.id}`];
+  if (legacy === "chatopens" || CHATOPENS_MIRROR_ROOTS[legacy]) return false;
+  return stored.preferredAiProvider === "geminiMirror";
+}
+async function taskUsesChatOpensWorkProfile(graph, task) {
+  if (!task?.id) return false;
+  const taskProviderKey = `taskAiProvider:${task.id}`;
+  const mirrorKey = `taskMirror:${task.id}`;
+  const legacyKey = `taskProvider:${task.id}`;
+  const stored = await chrome.storage.local.get([taskProviderKey, mirrorKey, legacyKey, "preferredAiProvider"]);
+  const selectedProvider = stored[taskProviderKey];
+  if (selectedProvider) return selectedProvider === "chatopensWork";
+  if (CHATOPENS_MIRROR_ROOTS[stored[mirrorKey]]) return false;
+  const legacy = stored[legacyKey];
+  if (legacy === "chatopens" || CHATOPENS_MIRROR_ROOTS[legacy]) return false;
+  if (resolveExecutionConversationUrl(graph, task)) {
+    if (!task.conversationParentTaskId) return false;
+    const parentProviderKey = `taskAiProvider:${task.conversationParentTaskId}`;
+    const parentStored = await chrome.storage.local.get(parentProviderKey);
+    if (parentStored[parentProviderKey] !== "chatopensWork") return false;
+  } else if (stored.preferredAiProvider !== "chatopensWork") {
+    return false;
+  }
+  await chrome.storage.local.set({ [taskProviderKey]: "chatopensWork" });
+  return true;
+}
+
+// background-src/integration/agentTestFlow.js
+async function resolveAgentTestSiteId(graph, task) {
+  const taskProviderKey = `taskAiProvider:${task.id}`;
+  const mirrorKey = `taskMirror:${task.id}`;
+  const legacyKey = `taskProvider:${task.id}`;
+  const stored = await chrome.storage.local.get([taskProviderKey, mirrorKey, legacyKey, "preferredAiProvider"]);
+  const selectedProvider = stored[taskProviderKey];
+  if (["chatopens", "chatopensWork", "gemini", "chatgpt", "geminiMirror"].includes(selectedProvider)) return selectedProvider;
+  const localChatOpensChoice = CHATOPENS_MIRROR_ROOTS[stored[mirrorKey]]
+    || stored[legacyKey] === "chatopens"
+    || CHATOPENS_MIRROR_ROOTS[stored[legacyKey]];
+  if (!localChatOpensChoice && stored.preferredAiProvider === "geminiMirror") return "geminiMirror";
+  const savedProvider = providerIdForUrl(resolveExecutionConversationUrl(graph, task));
+  if (savedProvider) return savedProvider;
+  if (localChatOpensChoice) return "chatopens";
+  return ["chatopens", "chatopensWork", "gemini", "chatgpt", "geminiMirror"].includes(stored.preferredAiProvider)
+    ? stored.preferredAiProvider
+    : "chatopens";
+}
+function listAgentTestSites() {
+  return AGENT_TEST_SITES.map(({ siteId, label, provider }) => ({ siteId, label, provider }));
+}
+function agentTestSiteLabel(siteId) {
+  return AGENT_TEST_SITES.find((site) => site.siteId === siteId)?.label;
+}
+async function createAgentTestDetailProject(projectName, siteId, tasks) {
+  if (!agentTestSiteLabel(siteId)) return { ok: false, error: "Unregistered site identifier." };
+  return agentTestProjectWrites.run("create-detail-project", async () => {
+    const name = projectName.trim();
+    const existingProjects = await projectRepository.listProjects();
+    if (existingProjects.some((project) => typeof project.name === "string" && project.name.trim() === name)) {
+      return { ok: false, error: "Project name already exists." };
+    }
+    const now = Date.now();
+    const nodes = tasks.map((task, index) => ({
+      id: `task-${crypto.randomUUID()}`,
+      kind: "task",
+      name: task.name,
+      prompt: task.prompt,
+      aspectRatio: task.aspectRatio,
+      aspectRatioEnabled: true,
+      position: { x: 80 + (index % 3) * 760, y: 80 + Math.floor(index / 3) * 560 },
+      inputEdgeOrder: [],
+      runCount: 0,
+      status: "idle"
+    }));
+    const project = {
+      id: `project-${crypto.randomUUID()}`,
+      name,
+      graph: { nodes, edges: [] },
+      createdAt: now,
+      updatedAt: now
+    };
+    const providerSettings = Object.fromEntries(
+      nodes.map((task) => [`taskAiProvider:${task.id}`, siteId])
+    );
+    await chrome.storage.local.set(providerSettings);
+    try {
+      await projectRepository.database.projects.add(project);
+    } catch (error) {
+      await chrome.storage.local.remove(Object.keys(providerSettings)).catch(() => {});
+      throw error;
+    }
+    return {
+      ok: true,
+      projectId: project.id,
+      projectName: project.name,
+      tasks: nodes.map(({ id, name: taskName, status, aspectRatio }) => ({
+        id,
+        name: taskName,
+        status,
+        aspectRatio,
+        referenceCount: 0
+      }))
+    };
+  });
+}
+function isSafeAgentTestId(value, prefix) {
+  return typeof value === "string"
+    && value.length <= 128
+    && new RegExp(`^${prefix}-[A-Za-z0-9][A-Za-z0-9_-]*$`).test(value);
+}
+function sanitizeAgentTestName(value) {
+  if (typeof value !== "string") return "未命名任务";
+  const name = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return name || "未命名任务";
+}
+function safeAgentTestPromptPreview(value) {
+  return typeof value === "string"
+    ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 180)
+    : "";
+}
+var AGENT_TEST_CONTEXT_ERROR_CODES = new Set([
+  "agent_test_inspect_tab_ready_timeout",
+  "agent_test_context_project_load_failed",
+  "agent_test_context_task_lookup_failed",
+  "agent_test_context_site_resolution_failed",
+  "agent_test_context_conversation_url_resolution_failed",
+  "agent_test_context_platform_validation_failed",
+  "agent_test_context_requested_site_validation_failed",
+  "agent_test_context_input_collection_failed",
+  "agent_test_context_prompt_composition_failed",
+  "agent_test_context_reference_mode_read_failed",
+  "agent_test_context_global_references_read_failed",
+  "agent_test_context_reference_hash_failed",
+  "agent_test_context_task_state_lookup_failed",
+  "agent_test_context_eligibility_check_failed",
+  "agent_test_context_prompt_hash_failed",
+  "agent_test_context_summary_site_label_failed",
+  "agent_test_context_summary_task_name_failed",
+  "agent_test_context_summary_prompt_preview_failed",
+  "agent_test_context_summary_reference_count_failed",
+  "agent_test_context_summary_task_status_failed",
+  "agent_test_context_summary_aspect_ratio_failed",
+  "agent_test_context_summary_object_build_failed",
+  "agent_test_context_binding_object_build_failed",
+  "agent_test_context_result_reference_count_failed",
+  "agent_test_context_result_assembly_failed_type_error",
+  "agent_test_context_result_assembly_failed_reference_error",
+  "agent_test_context_result_assembly_failed_range_error",
+  "agent_test_context_result_assembly_failed_syntax_error",
+  "agent_test_context_result_assembly_failed_other_error"
+]);
+function agentTestContextErrorCode(error) {
+  return AGENT_TEST_CONTEXT_ERROR_CODES.has(error?.errorCode) ? error.errorCode : undefined;
+}
+function agentTestContextErrorKind(error) {
+  try {
+    switch (error?.name) {
+      case "TypeError": return "type_error";
+      case "ReferenceError": return "reference_error";
+      case "RangeError": return "range_error";
+      case "SyntaxError": return "syntax_error";
+      default: return "other_error";
+    }
+  } catch {
+    return "other_error";
+  }
+}
+function createAgentTestContextFailure(errorCode, cause) {
+  const reportedCode = errorCode === "agent_test_context_result_assembly_failed"
+    ? `${errorCode}_${agentTestContextErrorKind(cause)}`
+    : errorCode;
+  const error = new Error("Agent test task context failed.");
+  if (AGENT_TEST_CONTEXT_ERROR_CODES.has(reportedCode)) error.errorCode = reportedCode;
+  return error;
+}
+async function agentTestSha256(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+async function agentTestTaskContext(projectId, taskId, requestedSiteId) {
+  let errorCode = "agent_test_context_project_load_failed";
+  try {
+    const project = await projectRepository.loadProject(projectId);
+    if (!project) throw new Error();
+    errorCode = "agent_test_context_task_lookup_failed";
+    const task = project.graph.nodes.find((node) => node.id === taskId && node.kind === "task");
+    if (!task) throw new Error();
+    errorCode = "agent_test_context_site_resolution_failed";
+    const siteId = await resolveAgentTestSiteId(project.graph, task);
+    errorCode = "agent_test_context_conversation_url_resolution_failed";
+    const conversationUrl = await resolveTaskExecutionUrl(project.graph, task);
+    errorCode = "agent_test_context_platform_validation_failed";
+    if (!agentTestSiteLabel(siteId) || siteId === "gemini") throw new Error();
+    errorCode = "agent_test_context_requested_site_validation_failed";
+    if (requestedSiteId && requestedSiteId !== siteId) throw new Error();
+
+    errorCode = "agent_test_context_input_collection_failed";
+    const inputs = getTaskInputs(project.graph, taskId);
+    const connectedText = inputs
+      .filter((input) => input.node.kind === "text" || input.node.kind === "text_result")
+      .map((input) => input.node.text)
+      .filter((value) => typeof value === "string" && value);
+    errorCode = "agent_test_context_prompt_composition_failed";
+    const prompt = composeTaskPrompt({
+      connectedText,
+      prompt: task.prompt,
+      aspectRatio: task.aspectRatio ?? "auto",
+      aspectRatioEnabled: task.aspectRatioEnabled ?? false,
+      transparentBackground: task.transparentBackground ?? false
+    });
+    errorCode = "agent_test_context_input_collection_failed";
+    const inputNodeIds = inputs.map((input) => input.node.id);
+    errorCode = "agent_test_context_reference_mode_read_failed";
+    const refModeStored = await chrome.storage.local.get(`taskRefMode:${taskId}`);
+    const refMode = refModeStored[`taskRefMode:${taskId}`] === "global" ? "global" : "linked";
+    errorCode = "agent_test_context_global_references_read_failed";
+    const globalStored = refMode === "global" ? await chrome.storage.local.get("globalRefImages").catch(() => ({})) : {};
+    const globalRefs = Array.isArray(globalStored.globalRefImages) ? globalStored.globalRefImages : [];
+    errorCode = "agent_test_context_input_collection_failed";
+    const linkedReferences = inputs
+      .filter((input) => input.node.kind === "image" || input.node.kind === "file" || input.node.kind === "result")
+      .map((input) => ({ id: input.node.id, kind: input.node.kind, assetId: input.node.assetId }));
+    errorCode = "agent_test_context_reference_hash_failed";
+    const globalReferenceHashes = [];
+    for (const reference of globalRefs) {
+      globalReferenceHashes.push(await agentTestSha256(String(reference?.base64 || "")));
+    }
+    const referenceHash = await agentTestSha256(JSON.stringify({ linkedReferences, globalReferenceHashes }));
+    errorCode = "agent_test_context_task_state_lookup_failed";
+    const key = createTaskScopeKey(projectId, taskId);
+    const submissionState = agentTestSubmissionStates.get(key)
+      || (task.status === "idle" && !task.lastRunId ? "not_submitted" : "unknown");
+    errorCode = "agent_test_context_eligibility_check_failed";
+    const eligibility = canPrepareAgentTestTask({
+      taskStatus: task.status || "idle",
+      queueFailure: queue.failed?.[key] || "none",
+      submissionState,
+      isRunning: queue.running.includes(key),
+      isWaiting: queue.waiting.includes(key),
+      hasPendingScope: pendingScopes.has(key),
+      hasPendingRetry: retryStates.get(key)?.pending === true
+    });
+    errorCode = "agent_test_context_prompt_hash_failed";
+    const promptHash = await agentTestSha256(prompt);
+    errorCode = "agent_test_context_summary_site_label_failed";
+    const summarySiteLabel = agentTestSiteLabel(siteId);
+    errorCode = "agent_test_context_summary_task_name_failed";
+    const summaryTaskName = sanitizeAgentTestName(task.title || task.name);
+    errorCode = "agent_test_context_summary_prompt_preview_failed";
+    const summaryPromptPreview = safeAgentTestPromptPreview(prompt);
+    errorCode = "agent_test_context_summary_reference_count_failed";
+    const summaryReferenceCount = refMode === "global" ? globalRefs.length : linkedReferences.length;
+    errorCode = "agent_test_context_summary_task_status_failed";
+    const summaryTaskStatus = task.status || "idle";
+    errorCode = "agent_test_context_summary_aspect_ratio_failed";
+    const summaryAspectRatio = ["1:1", "3:4", "4:3", "4:5", "5:4", "2:3", "3:2", "9:16", "16:9", "21:9"].includes(task.aspectRatio)
+      ? task.aspectRatio
+      : "auto";
+    errorCode = "agent_test_context_summary_object_build_failed";
+    const summary = {
+      projectId,
+      taskId,
+      siteId,
+      siteLabel: summarySiteLabel,
+      taskName: summaryTaskName,
+      promptPreview: summaryPromptPreview,
+      aspectRatio: summaryAspectRatio,
+      referenceCount: summaryReferenceCount,
+      status: summaryTaskStatus
+    };
+    errorCode = "agent_test_context_binding_object_build_failed";
+    const binding = {
+      projectId,
+      taskId,
+      siteId,
+      promptHash,
+      inputNodeIds,
+      referenceHash
+    };
+    errorCode = "agent_test_context_result_reference_count_failed";
+    const resultReferenceCount = summary.referenceCount;
+    errorCode = "agent_test_context_result_assembly_failed";
+    return {
+      project,
+      task,
+      key,
+      siteId,
+      conversationUrl,
+      prompt,
+      binding,
+      eligible: eligibility,
+      referenceCount: resultReferenceCount,
+      summary
+    };
+  } catch (cause) {
+    throw createAgentTestContextFailure(errorCode, cause);
+  }
+}
+async function listAgentTestTasks() {
+  await schedulerReady;
+  const projects = await projectRepository.listProjects();
+  const entries = [];
+  for (const project of projects) {
+    if (!isSafeAgentTestId(project.id, "project")) continue;
+    for (const task of project.graph.nodes.filter((node) => node.kind === "task")) {
+      if (!isSafeAgentTestId(task.id, "task")) continue;
+      entries.push({ project, task, inputs: getTaskInputs(project.graph, task.id) });
+    }
+  }
+  const referenceModeKeys = entries.map(({ task }) => `taskRefMode:${task.id}`);
+  const stored = await chrome.storage.local.get([...referenceModeKeys, "globalRefImages"]);
+  const globalRefs = Array.isArray(stored.globalRefImages) ? stored.globalRefImages : [];
+  const tasks = [];
+  for (const { project, task, inputs } of entries) {
+    const resolvedSiteId = await resolveAgentTestSiteId(project.graph, task);
+    const siteId = agentTestSiteLabel(resolvedSiteId) ? resolvedSiteId : "unsupported";
+    const usesGlobalReferences = stored[`taskRefMode:${task.id}`] === "global";
+    const referenceCount = usesGlobalReferences
+      ? globalRefs.length
+      : inputs.filter((input) => ["image", "file", "result"].includes(input.node.kind)).length;
+    tasks.push({
+      projectId: project.id,
+      projectName: sanitizeAgentTestName(project.name),
+      taskId: task.id,
+      taskName: sanitizeAgentTestName(task.title || task.name),
+      siteId,
+      provider: AGENT_TEST_SITES.find((site) => site.siteId === siteId)?.provider || "unsupported",
+      status: task.status || "idle",
+      referenceCount
+    });
+  }
+  return tasks;
+}
+async function openAgentTestSite(siteId) {
+  if (!agentTestSiteLabel(siteId)) throw new Error("Unregistered agent test site.");
+  if (siteId === "geminiMirror") {
+    const { opened, reused } = await openGeminiMirrorTab(false);
+    return { opened, reused, siteId };
+  }
+  const tabs = await chrome.tabs.query({});
+  if (tabs.some((tab) => tab?.siteId === siteId)) {
+    return { opened: false, reused: true, siteId };
+  }
+  const url = siteId === "chatopens" || siteId === "chatopensWork"
+    ? await preferredMirrorRoot()
+    : "https://chatgpt.com/";
+  await chrome.tabs.create({
+    url,
+    active: false,
+    siteId
+  });
+  return { opened: true, reused: false, siteId };
+}
+async function inspectAgentTestTask(projectId, taskId, siteId) {
+  await schedulerReady;
+  const context = await agentTestTaskContext(projectId, taskId, siteId);
+  const mapped = await tabRegistry.ensure(context.key, context.conversationUrl, context.siteId);
+  if (mapped?.tabId === void 0) return { ok: true, mapped: false, siteId: context.siteId, siteLabel: agentTestSiteLabel(context.siteId), summary: context.summary };
+  await waitForTabReady(mapped.tabId, 12_000, "agent_test_inspect_tab_ready_timeout");
+  const tab = await chrome.tabs.get(mapped.tabId);
+  if (!tab || !tabRegistry.matchesTargetSite(tab, context.siteId)
+    || !tabRegistry.matchesTargetConversation(tab, mapped.conversationUrl || context.conversationUrl, context.siteId)) {
+    return { ok: true, mapped: false, siteId: context.siteId, siteLabel: agentTestSiteLabel(context.siteId), summary: context.summary };
+  }
+  const snapshot = await chrome.tabs.sendMessage(mapped.tabId, { type: "AGENT_TEST_INSPECT" });
+  if (!snapshot || snapshot.ok !== true) return { ok: true, mapped: true, ready: false, siteId: context.siteId, siteLabel: agentTestSiteLabel(context.siteId), summary: context.summary };
+  return {
+    ok: true,
+    mapped: true,
+    ready: snapshot.composerState === "ready",
+    siteId: context.siteId,
+    siteLabel: agentTestSiteLabel(context.siteId),
+    summary: context.summary,
+    snapshot: {
+      origin: snapshot.origin,
+      composerLabel: snapshot.composerLabel,
+      composerState: snapshot.composerState,
+      visibleControls: snapshot.visibleControls,
+      uploadMenuLabels: snapshot.uploadMenuLabels,
+      fileInputs: snapshot.fileInputs,
+      attachmentCount: snapshot.attachmentCount,
+      diagnosticSteps: snapshot.diagnosticSteps
+    }
+  };
+}
+async function prepareAgentTestTask(projectId, taskId, siteId) {
+  await schedulerReady;
+  const inspection = await inspectAgentTestTask(projectId, taskId, siteId);
+  if (!inspection.mapped || !inspection.ready) throw new Error("目标页面输入框尚未就绪，不能准备后台测试");
+  const context = await agentTestTaskContext(projectId, taskId, siteId);
+  if (!context.eligible) throw new Error("该任务正在运行、已提交或提交状态不明确，不能准备后台测试");
+  return agentTestApprovals.prepare(context.binding, context.summary);
+}
+async function previewAgentTestApproval(approvalId) {
+  await schedulerReady;
+  const approval = agentTestApprovals.peek(approvalId);
+  if (!approval) return { ok: false, error: "审批已过期或不存在" };
+  try {
+    const context = await agentTestTaskContext(approval.binding.projectId, approval.binding.taskId, approval.binding.siteId);
+    if (!context.eligible || !agentTestApprovals.read(approvalId, context.binding)) {
+      agentTestApprovals.deny(approvalId);
+      return { ok: false, error: "任务或输入已变化，请重新准备" };
+    }
+    const inspection = await inspectAgentTestTask(approval.binding.projectId, approval.binding.taskId, approval.binding.siteId);
+    if (!inspection.mapped || !inspection.ready) {
+      agentTestApprovals.deny(approvalId);
+      return { ok: false, error: "目标页面输入框尚未就绪，请重新准备" };
+    }
+    return { ok: true, approvalId, expiresAt: approval.expiresAt, ...context.summary };
+  } catch {
+    agentTestApprovals.deny(approvalId);
+    return { ok: false, error: "任务或平台已变化，请重新准备" };
+  }
+}
+function isTrustedAgentTestSender(sender) {
+  return sender?.id === chrome.runtime.id && sender?.agentTestBridge === true && !sender?.tab;
+}
+async function getAgentTestTaskStatus(projectId, taskId) {
+  await schedulerReady;
+  const project = await projectRepository.loadProject(projectId);
+  const task = project?.graph.nodes.find((node) => node.id === taskId && node.kind === "task");
+  if (!project || !task) return { ok: false, error: "任务不存在" };
+  const key = createTaskScopeKey(projectId, taskId);
+  const siteId = await resolveAgentTestSiteId(project.graph, task);
+  const inputs = getTaskInputs(project.graph, taskId);
+  const refModeStored = await chrome.storage.local.get(`taskRefMode:${taskId}`);
+  let referenceCount = inputs.filter((input) => ["image", "file", "result"].includes(input.node.kind)).length;
+  if (refModeStored[`taskRefMode:${taskId}`] === "global") {
+    const globalStored = await chrome.storage.local.get("globalRefImages").catch(() => ({}));
+    referenceCount = Array.isArray(globalStored.globalRefImages) ? globalStored.globalRefImages.length : 0;
+  }
+  const status = queue.running.includes(key) ? "running"
+    : queue.waiting.includes(key) ? "queued"
+      : task.status || "idle";
+  return {
+    ok: true,
+    projectId,
+    taskId,
+    taskName: sanitizeAgentTestName(task.title || task.name),
+    siteId: agentTestSiteLabel(siteId) ? siteId : "unsupported",
+    status,
+    failure: typeof queue.failed?.[key] === "string" ? queue.failed[key] : undefined,
+    referenceCount
+  };
+}
+async function waitForAgentTestTask(projectId, taskId, timeoutMs = 30_000) {
+  const startedAt = Date.now();
+  let status;
+  do {
+    status = await getAgentTestTaskStatus(projectId, taskId);
+    if (!status.ok || !["running", "queued", "generating", "sending"].includes(status.status)) return status;
+    const remaining = timeoutMs - (Date.now() - startedAt);
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(250, remaining)));
+  } while (Date.now() - startedAt < timeoutMs);
+  return { ...status, timedOut: true };
+}
+async function getAgentTestResult(projectId, taskId) {
+  await schedulerReady;
+  const project = await projectRepository.loadProject(projectId);
+  const task = project?.graph.nodes.find((node) => node.id === taskId && node.kind === "task");
+  if (!project || !task) return { ok: false, error: "任务不存在" };
+  const key = createTaskScopeKey(projectId, taskId);
+  const outputs = project.graph.nodes.filter((node) => node.kind === "result" && node.taskId === taskId);
+  return {
+    ok: true,
+    projectId,
+    taskId,
+    status: queue.running.includes(key) ? "running" : queue.waiting.includes(key) ? "queued" : task.status || "idle",
+    deliveryId: typeof task.lastDeliveryId === "string" ? task.lastDeliveryId : undefined,
+    resultCount: outputs.length,
+    results: outputs.slice(-20).map((result) => ({ resultId: result.id, assetId: result.assetId }))
+  };
+}
+
+// background-src/integration/taskFlow.js
+function decodeBase64(base64, mimeType) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return new Blob([bytes], { type: mimeType });
+}
+function updateTask(project, taskId, update) {
+  return {
+    ...project,
+    graph: {
+      ...project.graph,
+      nodes: project.graph.nodes.map(
+        (node) => node.id === taskId && node.kind === "task" ? update(node) : node
+      )
+    },
+    updatedAt: Date.now()
+  };
+}
+function appendTextResult(graph, taskId, text, runId, deliveryId) {
+  const task = graph.nodes.find((node) => node.id === taskId && node.kind === "task");
+  if (!task || task.kind !== "task") return graph;
+  const outputCount = graph.edges.filter((edge) => edge.source === taskId && edge.kind === "output").length;
+  const textResultCount = graph.nodes.filter(
+    (node) => node.kind === "text_result" && node.taskId === taskId
+  ).length;
+  const id = `text-result-${crypto.randomUUID()}`;
+  return {
+    ...graph,
+    nodes: [...graph.nodes, {
+      id,
+      kind: "text_result",
+      taskId,
+      title: `\u6587\u5B57\u7ED3\u679C ${textResultCount + 1}`,
+      ...(runId ? { runId } : {}),
+      ...(deliveryId ? { deliveryId } : {}),
+      text,
+      position: { x: task.position.x + 560, y: task.position.y + outputCount * 260 }
+    }],
+    edges: [...graph.edges, {
+      id: `edge-${crypto.randomUUID()}`,
+      source: taskId,
+      target: id,
+      kind: "output"
+    }]
+  };
+}
+async function applyTaskMessage(project, message, saveAsset) {
+  if (message.projectId !== project.id) return project;
+  const existingTask = project.graph.nodes.find((node) => node.id === message.taskId && node.kind === "task");
+  if (message.type === "TASK_RESULT" && message.deliveryId && existingTask?.lastDeliveryId === message.deliveryId) return project;
+  if (message.type === "TASK_STATUS") {
+    return updateTask(project, message.taskId, (task) => ({
+      ...task,
+      status: message.status,
+      statusDetail: message.detail
+    }));
+  }
+  if (message.type === "TASK_ERROR") {
+    const manual = classifyTaskError(message.reason) !== "recoverable";
+    return updateTask(project, message.taskId, (task) => ({
+      ...task,
+      status: manual ? "manual_action" : "failed",
+      statusDetail: message.detail,
+      conversationUrl: message.reason === "conversation_unavailable" ? task.conversationUrl : message.conversationUrl ?? task.conversationUrl
+    }));
+  }
+  let graph = project.graph;
+  for (const [resultIndex,image] of message.images.entries()) {
+    const assetId = await saveAsset(globalThis.__hjSpool?.blobFor(image) || decodeBase64(image.base64, image.mimeType));
+    graph = appendResult(graph, message.taskId, assetId);
+    graph = { ...graph, nodes: graph.nodes.map((node) => node.kind === "result" && node.taskId === message.taskId && node.assetId === assetId
+      ? { ...node, runId: message.runId ?? existingTask?.lastRunId, deliveryId: message.deliveryId,
+          ...(message.generationSnapshot ? {generationSnapshot:message.generationSnapshot} : {}),
+          resultIndex, ...(image.sha256?{resultHash:image.sha256}:{}),
+          ...(image.sourceKind ? {sourceKind:image.sourceKind} : {}) }
+      : node) };
+  }
+  const responseText = normalizeResultText(message.responseText, message.images.length > 0, providerIdForUrl(message.conversationUrl));
+  const hasResponseText = Boolean(responseText);
+  if (hasResponseText) graph = appendTextResult(graph, message.taskId, responseText, message.runId ?? existingTask?.lastRunId, message.deliveryId);
+  // 要图却只回文字：任务算完成（文字已经作为「文字结果」节点挂在任务右侧），
+  // 但要把原因写在任务卡上，避免用户以为图漏了。
+  if (hasResponseText && message.generationSnapshot) graph = { ...graph, nodes:graph.nodes.map(node =>
+    node.kind==="text_result" && node.taskId===message.taskId && node.deliveryId===message.deliveryId
+      ? {...node,generationSnapshot:message.generationSnapshot} : node) };
+  const wantedImageButGotText = Boolean(message.imageResultExpected) && message.images.length === 0;
+  const withResults = { ...project, graph, updatedAt: Date.now() };
+  return updateTask(withResults, message.taskId, (task) => ({
+    ...task,
+    status: "completed",
+    statusDetail: wantedImageButGotText
+      ? "AI 只返回了文字，没有生成图片（文字结果已挂在任务右侧）"
+      : message.images.length || hasResponseText
+        ? void 0
+        : "\u5DF2\u5B8C\u6210\uFF0C\u4F46\u6CA1\u6709\u751F\u6210\u5185\u5BB9",
+    runCount: task.runCount + 1,
+    conversationUrl: message.conversationUrl ?? task.conversationUrl,
+    lastResponseText: responseText || void 0,
+    lastDeliveryId: message.deliveryId
+  }));
+}
+
+// background-src/shared/protocol.js
+var CHATOPENS_ADAPTER_VERSION = 15;
+var taskTypes = /* @__PURE__ */ new Set([
+  "RUN_TASK",
+  "RUN_ASPECT_VARIANTS",
+  "CANCEL_TASK",
+  "OPEN_TASK_TAB",
+  "CLOSE_TASK_TAB",
+  "OPEN_GEMINI_MIRROR",
+  "HIBERNATE_TASK_TABS",
+  "TASK_STATUS",
+  "TASK_RESULT",
+  "TASK_ERROR",
+  "TASK_MONITOR_STARTED",
+  "TASK_MONITOR_URL_UPDATED",
+  "DOWNLOAD_ASSET",
+  "SHOW_NOTIFICATION",
+  "FETCH_IMAGE",
+  "IMPORT_CANVAS_IMAGE",
+  "CHECK_CHATOPENS_ADAPTER",
+  "CHECK_CHATOPENS_ADAPTER_V11",
+  "CHECK_CHATOPENS_ADAPTER_V12",
+  "EXECUTE_IN_CHATOPENS",
+  "EXECUTE_IN_CHATOPENS_V2",
+  "EXECUTE_IN_CHATOPENS_V3",
+  "EXECUTE_IN_CHATOPENS_V4",
+  "EXECUTE_IN_CHATOPENS_V5",
+  "EXECUTE_AI_TASK_V1"
+]);
+function isExtensionMessage(value) {
+  if (!value || typeof value !== "object") return false;
+  const message = value;
+  if (message.type === "OPEN_GEMINI_MIRROR") return true;
+  if (message.type === "HIBERNATE_TASK_TABS") {
+    return typeof message.projectId === "string" && Array.isArray(message.taskIds) && message.taskIds.every((taskId) => typeof taskId === "string");
+  }
+  return typeof message.type === "string" && taskTypes.has(message.type) && typeof message.projectId === "string" && typeof message.taskId === "string";
+}
+function safeResultPreviewDiagnostic(message) {
+  const isDiagnosticId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+  if (!message || typeof message !== "object" || message.type !== "RESULT_PREVIEW_DIAGNOSTIC"
+    || !isDiagnosticId(message.projectId) || !isDiagnosticId(message.taskId)
+    || !isDiagnosticId(message.deliveryId)
+    || !message.diagnostic || typeof message.diagnostic !== "object") return null;
+  const source = message.diagnostic;
+  if (typeof source.stage !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(source.stage)) return null;
+  const diagnostic = { stage: source.stage };
+  for (const key of ["projectId", "taskId", "runId", "deliveryId"]) {
+    const value = source[key];
+    if (isDiagnosticId(value)) diagnostic[key] = value;
+  }
+  for (const key of [
+    "at", "imageCount", "resultCount", "taskResultCount", "variantResultCount", "loadedResultCount",
+    "missingResultAssetUrls", "queueWaitMs", "refreshDurationMs", "durationMs", "settledAtMs", "stableAtMs",
+    "settledToStableMs", "settledToSerializationMs", "settledToBackgroundAckMs", "projectPersistenceMs",
+    "canvasAckMs", "attempt", "status"
+  ]) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) diagnostic[key] = value;
+  }
+  if (typeof source.recovered === "boolean") diagnostic.recovered = source.recovered;
+  if (typeof source.persisted === "boolean") diagnostic.persisted = source.persisted;
+  if (typeof source.projectMatches === "boolean") diagnostic.projectMatches = source.projectMatches;
+  if (typeof source.errorName === "string" && /^[A-Za-z][A-Za-z0-9]*Error$/.test(source.errorName)) diagnostic.errorName = source.errorName;
+  return {
+    type: "RESULT_PREVIEW_DIAGNOSTIC",
+    projectId: message.projectId,
+    taskId: message.taskId,
+    ...(isDiagnosticId(message.runId) ? { runId: message.runId } : {}),
+    deliveryId: message.deliveryId,
+    diagnostic
+  };
+}
+
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -44,7 +959,11 @@ var __getOwnPropNames = Object.getOwnPropertyNames;
 var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __commonJS = (cb, mod) => function __require() {
-  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+  try {
+    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+  } catch (e) {
+    throw mod = 0, e;
+  }
 };
 var __copyProps = (to, from, except, desc) => {
   if (from && typeof from === "object" || typeof from === "function") {
@@ -1959,8 +2878,8 @@ var require_dexie = __commonJS({
           return iterate(openCursor(ctx, coreTable, coreTrans), combine(ctx.algorithm, filter), fn, !ctx.keysOnly && ctx.valueMapper);
         } else {
           var set_1 = {};
-          var union = function(item, cursor, advance2) {
-            if (!filter || filter(cursor, advance2, function(result) {
+          var union = function(item, cursor, advance) {
+            if (!filter || filter(cursor, advance, function(result) {
               return cursor.stop(result);
             }, function(err) {
               return cursor.fail(err);
@@ -1971,7 +2890,7 @@ var require_dexie = __commonJS({
                 key = "" + new Uint8Array(primaryKey);
               if (!hasOwn(set_1, key)) {
                 set_1[key] = true;
-                fn(item, cursor, advance2);
+                fn(item, cursor, advance);
               }
             }
           };
@@ -2124,14 +3043,14 @@ var require_dexie = __commonJS({
           if (isPlainKeyRange(ctx)) {
             addReplayFilter(ctx, function() {
               var offsetLeft = offset;
-              return function(cursor, advance2) {
+              return function(cursor, advance) {
                 if (offsetLeft === 0)
                   return true;
                 if (offsetLeft === 1) {
                   --offsetLeft;
                   return false;
                 }
-                advance2(function() {
+                advance(function() {
                   cursor.advance(offsetLeft);
                   offsetLeft = 0;
                 });
@@ -2152,18 +3071,18 @@ var require_dexie = __commonJS({
           this._ctx.limit = Math.min(this._ctx.limit, numRows);
           addReplayFilter(this._ctx, function() {
             var rowsLeft = numRows;
-            return function(cursor, advance2, resolve) {
+            return function(cursor, advance, resolve) {
               if (--rowsLeft <= 0)
-                advance2(resolve);
+                advance(resolve);
               return rowsLeft >= 0;
             };
           }, true);
           return this;
         };
         Collection2.prototype.until = function(filterFunction, bIncludeStopEntry) {
-          addFilter(this._ctx, function(cursor, advance2, resolve) {
+          addFilter(this._ctx, function(cursor, advance, resolve) {
             if (filterFunction(cursor.value)) {
-              advance2(resolve);
+              advance(resolve);
               return bIncludeStopEntry;
             } else {
               return true;
@@ -2461,7 +3380,7 @@ var require_dexie = __commonJS({
       function simpleCompareReverse(a, b) {
         return a > b ? -1 : a === b ? 0 : 1;
       }
-      function fail2(collectionOrWhereClause, err, T) {
+      function fail(collectionOrWhereClause, err, T) {
         var collection = collectionOrWhereClause instanceof WhereClause ? new collectionOrWhereClause.Collection(collectionOrWhereClause) : collectionOrWhereClause;
         collection._ctx.error = T ? new T(err) : new TypeError(err);
         return collection;
@@ -2513,7 +3432,7 @@ var require_dexie = __commonJS({
         if (!needles.every(function(s) {
           return typeof s === "string";
         })) {
-          return fail2(whereClause, STRING_EXPECTED);
+          return fail(whereClause, STRING_EXPECTED);
         }
         function initDirection(dir) {
           upper = upperFactory(dir);
@@ -2541,7 +3460,7 @@ var require_dexie = __commonJS({
           initDirection(direction2);
         };
         var firstPossibleNeedle = 0;
-        c._addAlgorithm(function(cursor, advance2, resolve) {
+        c._addAlgorithm(function(cursor, advance, resolve) {
           var key = cursor.key;
           if (typeof key !== "string")
             return false;
@@ -2559,11 +3478,11 @@ var require_dexie = __commonJS({
               }
             }
             if (lowestPossibleCasing !== null) {
-              advance2(function() {
+              advance(function() {
                 cursor.continue(lowestPossibleCasing + nextKeySuffix);
               });
             } else {
-              advance2(resolve);
+              advance(resolve);
             }
             return false;
           }
@@ -2606,47 +3525,47 @@ var require_dexie = __commonJS({
               return createRange(lower, upper, !includeLower, !includeUpper);
             });
           } catch (e) {
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           }
         };
         WhereClause2.prototype.equals = function(value) {
           if (value == null)
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           return new this.Collection(this, function() {
             return rangeEqual(value);
           });
         };
         WhereClause2.prototype.above = function(value) {
           if (value == null)
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           return new this.Collection(this, function() {
             return createRange(value, void 0, true);
           });
         };
         WhereClause2.prototype.aboveOrEqual = function(value) {
           if (value == null)
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           return new this.Collection(this, function() {
             return createRange(value, void 0, false);
           });
         };
         WhereClause2.prototype.below = function(value) {
           if (value == null)
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           return new this.Collection(this, function() {
             return createRange(void 0, value, false, true);
           });
         };
         WhereClause2.prototype.belowOrEqual = function(value) {
           if (value == null)
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           return new this.Collection(this, function() {
             return createRange(void 0, value);
           });
         };
         WhereClause2.prototype.startsWith = function(str) {
           if (typeof str !== "string")
-            return fail2(this, STRING_EXPECTED);
+            return fail(this, STRING_EXPECTED);
           return this.between(str, str + maxString, true, true);
         };
         WhereClause2.prototype.startsWithIgnoreCase = function(str) {
@@ -2686,7 +3605,7 @@ var require_dexie = __commonJS({
           try {
             set.sort(compare);
           } catch (e) {
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           }
           if (set.length === 0)
             return emptyCollection(this);
@@ -2698,19 +3617,19 @@ var require_dexie = __commonJS({
             set.sort(compare);
           };
           var i = 0;
-          c._addAlgorithm(function(cursor, advance2, resolve) {
+          c._addAlgorithm(function(cursor, advance, resolve) {
             var key = cursor.key;
             while (compare(key, set[i]) > 0) {
               ++i;
               if (i === set.length) {
-                advance2(resolve);
+                advance(resolve);
                 return false;
               }
             }
             if (compare(key, set[i]) === 0) {
               return true;
             } else {
-              advance2(function() {
+              advance(function() {
                 cursor.continue(set[i]);
               });
               return false;
@@ -2731,7 +3650,7 @@ var require_dexie = __commonJS({
           try {
             set.sort(this._ascending);
           } catch (e) {
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           }
           var ranges = set.reduce(function(res, val) {
             return res ? res.concat([[res[res.length - 1][1], val]]) : [[minKey, val]];
@@ -2750,7 +3669,7 @@ var require_dexie = __commonJS({
           if (!ranges.every(function(range) {
             return range[0] !== void 0 && range[1] !== void 0 && ascending(range[0], range[1]) <= 0;
           })) {
-            return fail2(this, "First argument to inAnyRange() must be an Array of two-value Arrays [lower,upper] where upper must not be lower than lower", exceptions.InvalidArgument);
+            return fail(this, "First argument to inAnyRange() must be an Array of two-value Arrays [lower,upper] where upper must not be lower than lower", exceptions.InvalidArgument);
           }
           var includeLowers = !options || options.includeLowers !== false;
           var includeUppers = options && options.includeUppers === true;
@@ -2777,7 +3696,7 @@ var require_dexie = __commonJS({
             set = ranges.reduce(addRange2, []);
             set.sort(rangeSorter);
           } catch (ex) {
-            return fail2(this, INVALID_KEY_ARGUMENT);
+            return fail(this, INVALID_KEY_ARGUMENT);
           }
           var rangePos = 0;
           var keyIsBeyondCurrentEntry = includeUppers ? function(key) {
@@ -2807,12 +3726,12 @@ var require_dexie = __commonJS({
             }
             set.sort(rangeSorter);
           };
-          c._addAlgorithm(function(cursor, advance2, resolve) {
+          c._addAlgorithm(function(cursor, advance, resolve) {
             var key = cursor.key;
             while (checkKey(key)) {
               ++rangePos;
               if (rangePos === set.length) {
-                advance2(resolve);
+                advance(resolve);
                 return false;
               }
             }
@@ -2821,7 +3740,7 @@ var require_dexie = __commonJS({
             } else if (_this._cmp(key, set[rangePos][1]) === 0 || _this._cmp(key, set[rangePos][0]) === 0) {
               return false;
             } else {
-              advance2(function() {
+              advance(function() {
                 if (sortDirection === ascending)
                   cursor.continue(set[rangePos][0]);
                 else
@@ -2837,7 +3756,7 @@ var require_dexie = __commonJS({
           if (!set.every(function(s) {
             return typeof s === "string";
           })) {
-            return fail2(this, "startsWithAnyOf() only works with strings");
+            return fail(this, "startsWithAnyOf() only works with strings");
           }
           if (set.length === 0)
             return emptyCollection(this);
@@ -3667,7 +4586,7 @@ var require_dexie = __commonJS({
         }
       }
       function updateTablesAndIndexes(db, oldVersion, trans, idbUpgradeTrans) {
-        var queue2 = [];
+        var queue = [];
         var versions = db._versions;
         var globalSchema = db._dbSchema = buildGlobalSchema(db, db.idbdb, idbUpgradeTrans);
         var versToRun = versions.filter(function(v) {
@@ -3677,7 +4596,7 @@ var require_dexie = __commonJS({
           return DexiePromise.resolve();
         }
         versToRun.forEach(function(version) {
-          queue2.push(function() {
+          queue.push(function() {
             var oldSchema = globalSchema;
             var newSchema = version._cfg.dbschema;
             adjustToExistingIndexNames(db, oldSchema, idbUpgradeTrans);
@@ -3734,14 +4653,14 @@ var require_dexie = __commonJS({
               });
             }
           });
-          queue2.push(function(idbtrans) {
+          queue.push(function(idbtrans) {
             var newSchema = version._cfg.dbschema;
             deleteRemovedTables(newSchema, idbtrans);
             removeTablesApi(db, [db.Transaction.prototype]);
             setApiOnPlace(db, [db.Transaction.prototype], db._storeNames, db._dbSchema);
             trans.schema = db._dbSchema;
           });
-          queue2.push(function(idbtrans) {
+          queue.push(function(idbtrans) {
             if (db.idbdb.objectStoreNames.contains("$meta")) {
               if (Math.ceil(db.idbdb.version / 10) === version._cfg.version) {
                 db.idbdb.deleteObjectStore("$meta");
@@ -3756,7 +4675,7 @@ var require_dexie = __commonJS({
           });
         });
         function runQueue() {
-          return queue2.length ? DexiePromise.resolve(queue2.shift()(trans.idbtrans)).then(runQueue) : DexiePromise.resolve();
+          return queue.length ? DexiePromise.resolve(queue.shift()(trans.idbtrans)).then(runQueue) : DexiePromise.resolve();
         }
         return runQueue().then(function() {
           createMissingTables(globalSchema, idbUpgradeTrans);
@@ -5925,8 +6844,8 @@ var require_dexie = __commonJS({
         function Observable2(subscribe) {
           this._subscribe = subscribe;
         }
-        Observable2.prototype.subscribe = function(x, error, complete2) {
-          return this._subscribe(!x || typeof x === "function" ? { next: x, error, complete: complete2 } : x);
+        Observable2.prototype.subscribe = function(x, error, complete) {
+          return this._subscribe(!x || typeof x === "function" ? { next: x, error, complete } : x);
         };
         Observable2.prototype[symbolObservable] = function() {
           return this;
@@ -6264,1099 +7183,9 @@ var require_dexie = __commonJS({
   }
 });
 
-// src/domain/queue.ts
-// v0.3.28：并发数可配置（1~8），存 chrome.storage.local 的 maxConcurrency，改动即时生效。
-// v1.8.6.1 并发失效修复：MAX_CONCURRENCY 是「用户配置上限」，EFFECTIVE_CONCURRENCY 是
-// 「实际派发上限」。原实现把 EFFECTIVE 硬编码为 1，并且所有赋值都是
-// `Math.min(EFFECTIVE, MAX)` —— 只会收窄、永不抬升，所以把并发设成 4 之后
-// advance() 里 slots 仍然是 1-0=1，队列被迫单任务串行。
-// 现在统一由 featuresPolicy.resolveEffectiveConcurrency 解析：
-//   正常态 = 用户配置值；限流退避中 = 沿用保守值；恒在 [1, 配置值] 内。
-var MAX_CONCURRENCY = 3;
-var QUEUE_PAUSED = false;
-// 声明期占位值，实际取值由 loadMaxConcurrency() 与冷启动恢复按用户配置解析。
-var EFFECTIVE_CONCURRENCY = 1;
-var CONCURRENCY_COOLDOWN_UNTIL = null;
-var HEAL_STATS = { attempts: 0, recovered: 0 };
-var retryStates = /* @__PURE__ */ new Map();
-var sequentialBatches = /* @__PURE__ */ new Map();
-// 有效并发解析统一入口：策略缺失时按「配置值」兜底，绝不默默退回单任务串行。
-function resolveEffectiveConcurrency(options) {
-  const source = options || {};
-  const policy = globalThis.__jsbFeaturesPolicy;
-  if (policy?.resolveEffectiveConcurrency) return policy.resolveEffectiveConcurrency(source);
-  const configured = Number(source.configured);
-  return Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : 1;
-}
-async function loadMaxConcurrency() {
-  try {
-    const stored = await chrome.storage.local.get("maxConcurrency");
-    const n = globalThis.__jsbFeaturesPolicy?.normalizeMaxConcurrency(stored.maxConcurrency) ?? null;
-    if (n) {
-      MAX_CONCURRENCY = n;
-      EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: n });
-    }
-  } catch (e) {}
-}
-var maxConcurrencyReady = loadMaxConcurrency();
-async function loadQueuePaused() {
-  try {
-    const stored = await chrome.storage.session.get("manualQueuePaused");
-    QUEUE_PAUSED = stored.manualQueuePaused === true;
-  } catch (e) {}
-}
-void loadQueuePaused();
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "local" || !changes.maxConcurrency) return;
-  const n = globalThis.__jsbFeaturesPolicy?.normalizeMaxConcurrency(changes.maxConcurrency.newValue) ?? null;
-  if (!n || n === MAX_CONCURRENCY) return;
-  MAX_CONCURRENCY = n;
-  // v1.8.6.1：用户改了上限，有效并发必须跟着走，否则调大设置不生效。
-  EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: n, cooling: false });
-  jsbDiagWrite("bg", "并发数已调整", { maxConcurrency: n, effectiveConcurrency: EFFECTIVE_CONCURRENCY });
-  // 立即按新并发数尝试派发更多等待中的任务
-  void globalThis.__hjSpool?.cleanup().catch(()=>{});
-void updateScheduler(async () => void 0);
-});
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "session" || !changes.manualQueuePaused) return;
-  QUEUE_PAUSED = changes.manualQueuePaused.newValue === true;
-  if (!QUEUE_PAUSED) void updateScheduler(async () => void 0);
-});
-// v0.3.28：限流自动恢复——冷却到期后清掉暂停标记并恢复派发。
-// v1.8.6.1：同时把有效并发还原到用户配置值。原实现只清暂停标记，
-// applyRateLimitBackoff() 折半后的 EFFECTIVE_CONCURRENCY 会一直留在低位，
-// 而唯一的回升路径是「每个任务成功 +1」，在限流环境下几乎回不去。
-async function resumeAfterRateLimit({ notify = true } = {}) {
-  try { await chrome.storage.session.remove("rateLimitPausedUntil"); } catch (e) {}
-  CONCURRENCY_COOLDOWN_UNTIL = null;
-  EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: MAX_CONCURRENCY, cooling: false });
-  try { await chrome.alarms.clear("jsb-rate-limit-resume"); } catch (e) {}
-  jsbDiagWrite("bg", "限流冷却结束，恢复队列派发", {
-    maxConcurrency: MAX_CONCURRENCY,
-    effectiveConcurrency: EFFECTIVE_CONCURRENCY
-  });
-  if (notify) {
-    try {
-      await chrome.notifications.create("jsb-rate-limit-resumed", {
-        type: "basic",
-        iconUrl: chrome.runtime.getURL("icon-128.png"),
-        title: "限流暂停已解除",
-        message: "任务队列已恢复自动派发。"
-      });
-    } catch (e) {}
-  }
-  await updateScheduler(async () => void 0);
-  await broadcast({ type: "QUEUE_CHANGED", snapshot: queueSnapshotForDeck() });
-  return {
-    accepted: true,
-    cooling: false,
-    effectiveConcurrency: EFFECTIVE_CONCURRENCY
-  };
-}
-async function clearRateLimitCooldown() {
-  await schedulerReady;
-  return resumeAfterRateLimit({ notify: false });
-}
-function emptyQueue() {
-  return { waiting: [], running: [], completed: [], failed: {} };
-}
-function createQueueSnapshot(queue2, pendingScopes2) {
-  return {
-    queue: structuredClone(queue2),
-    pendingScopes: [...pendingScopes2],
-    sequence: taskEventSequence,
-    fleet: {
-      effectiveConcurrency: EFFECTIVE_CONCURRENCY,
-      concurrencyLimit: MAX_CONCURRENCY,
-      cooldownUntil: Number.isFinite(CONCURRENCY_COOLDOWN_UNTIL) && CONCURRENCY_COOLDOWN_UNTIL > Date.now() ? CONCURRENCY_COOLDOWN_UNTIL : null,
-      heal: {
-        attempts: HEAL_STATS.attempts,
-        recovered: HEAL_STATS.recovered,
-        pendingRetry: countPendingRetries()
-      }
-    },
-    retryStates: [...retryStates],
-    sequentialBatches: [...sequentialBatches]
-  };
-}
-function restoreQueueSnapshot(raw) {
-  if (!raw || typeof raw !== "object") return { queue: emptyQueue(), pendingScopes: /* @__PURE__ */ new Map(), retryStates: /* @__PURE__ */ new Map(), sequentialBatches: /* @__PURE__ */ new Map(), sequence: 0 };
-  const snapshot = raw;
-  const queue2 = snapshot.queue;
-  if (!queue2 || !Array.isArray(queue2.waiting) || !Array.isArray(queue2.running) || !Array.isArray(queue2.completed) || !queue2.failed || typeof queue2.failed !== "object") {
-    return { queue: emptyQueue(), pendingScopes: /* @__PURE__ */ new Map(), retryStates: /* @__PURE__ */ new Map(), sequentialBatches: /* @__PURE__ */ new Map(), sequence: 0 };
-  }
-  const pendingScopes2 = [];
-  if (Array.isArray(snapshot.pendingScopes)) {
-    for (const entry of snapshot.pendingScopes) {
-      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") continue;
-      const parsed = parseTaskScopeKey(entry[0]);
-      const storedScope = entry[1];
-      const scope = storedScope && typeof storedScope === "object" ? storedScope : {
-        projectId: typeof storedScope === "string" ? storedScope : parsed?.projectId,
-        taskId: parsed?.taskId ?? entry[0]
-      };
-      if (typeof scope.projectId !== "string" || typeof scope.taskId !== "string") continue;
-      pendingScopes2.push([entry[0], structuredClone(scope)]);
-    }
-  }
-  const retryStates2 = Array.isArray(snapshot.retryStates) ? snapshot.retryStates.filter((entry) => {
-    return Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object";
-  }).map(([key, state]) => [key, structuredClone(state)]) : [];
-  const sequentialBatches2 = Array.isArray(snapshot.sequentialBatches) ? snapshot.sequentialBatches.filter((entry) => {
-    return Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object";
-  }).map(([batchId, batch]) => [batchId, structuredClone(batch)]) : [];
-  return {
-    queue: structuredClone(queue2),
-    pendingScopes: new Map(pendingScopes2),
-    retryStates: new Map(retryStates2),
-    sequentialBatches: new Map(sequentialBatches2),
-    fleet: snapshot.fleet && typeof snapshot.fleet === "object" ? structuredClone(snapshot.fleet) : {},
-    sequence: Number.isSafeInteger(snapshot.sequence) && snapshot.sequence >= 0 ? snapshot.sequence : 0
-  };
-}
-function advance(queue2) {
-  // v1.8.6.1：派发推进统一走 queuePolicy.advanceQueue，参数为「当前有效并发」。
-  // 原实现在此处直接用 EFFECTIVE_CONCURRENCY 算 slots，而它恒为 1，
-  // 导致无论用户把并发配成多少，一次只会放行 1 个任务。
-  return queuePolicy.advanceQueue(queue2, EFFECTIVE_CONCURRENCY);
-}
-function enqueue(queue2, taskIds) {
-  const known = /* @__PURE__ */ new Set([
-    ...queue2.waiting,
-    ...queue2.running
-  ]);
-  const waiting = [...queue2.waiting];
-  const completed = queue2.completed.filter((taskId) => !taskIds.includes(taskId));
-  const failed = { ...queue2.failed };
-  for (const taskId of taskIds) {
-    if (!known.has(taskId)) {
-      known.add(taskId);
-      waiting.push(taskId);
-      delete failed[taskId];
-    }
-  }
-  return advance({ ...queue2, waiting, completed, failed });
-}
-function complete(queue2, taskId) {
-  if (!queue2.running.includes(taskId)) return queue2;
-  return advance({
-    ...queue2,
-    running: queue2.running.filter((id) => id !== taskId),
-    // [FIX] completed 只增不减，长时间批量生产后每次调度都要克隆并序列化上千个 key，
-    // session 快照也会持续膨胀。这里只保留最近 COMPLETED_HISTORY_LIMIT 条。
-    completed: [...queue2.completed, taskId].slice(-COMPLETED_HISTORY_LIMIT)
-  });
-}
-/** 队列完成记录最多保留的条数，避免快照无限膨胀。 */
-const COMPLETED_HISTORY_LIMIT = 200;
-function fail(queue2, taskId, reason) {
-  if (!queue2.running.includes(taskId)) return queue2;
-  return advance({
-    ...queue2,
-    running: queue2.running.filter((id) => id !== taskId),
-    failed: { ...queue2.failed, [taskId]: reason }
-  });
-}
-function cancelTask(queue2, taskId) {
-  if (!queue2.waiting.includes(taskId) && !queue2.running.includes(taskId)) return queue2;
-  return advance({
-    ...queue2,
-    waiting: queue2.waiting.filter((id) => id !== taskId),
-    running: queue2.running.filter((id) => id !== taskId)
-  });
-}
-
-// src/domain/graph.ts
-function makeId(prefix) {
-  return `${prefix}-${crypto.randomUUID()}`;
-}
-function findNode(graph, id) {
-  const node = graph.nodes.find((candidate) => candidate.id === id);
-  if (!node) throw new Error(`\u627E\u4E0D\u5230\u8282\u70B9\uFF1A${id}`);
-  return node;
-}
-function findTask(graph, id) {
-  const node = findNode(graph, id);
-  if (node.kind !== "task") throw new Error(`\u8282\u70B9\u4E0D\u662F\u4EFB\u52A1\uFF1A${id}`);
-  return node;
-}
-function getTaskInputs(graph, taskId) {
-  const task = findTask(graph, taskId);
-  let imageIndex = 0;
-  let textIndex = 0;
-  let fileIndex = 0;
-  const inputs = [];
-  for (const edgeId of task.inputEdgeOrder) {
-    const edge = graph.edges.find((candidate) => candidate.id === edgeId && candidate.target === taskId);
-    if (!edge) continue;
-    const node = findNode(graph, edge.source);
-    if (node.kind === "task") continue;
-    if (node.kind === "file") {
-      fileIndex += 1;
-      inputs.push({ edgeId, node, label: `\u6587\u4EF6${fileIndex}` });
-      continue;
-    }
-    if (node.kind === "text" || node.kind === "text_result") {
-      textIndex += 1;
-      inputs.push({ edgeId, node, label: `\u6587\u5B57${textIndex}` });
-      continue;
-    }
-    imageIndex += 1;
-    inputs.push({ edgeId, node, label: `\u56FE\u7247${imageIndex}` });
-  }
-  return inputs;
-}
-function appendResult(graph, taskId, imageAssetId) {
-  const task = findTask(graph, taskId);
-  const existingResults = graph.edges.filter(
-    (edge) => edge.source === taskId && edge.kind === "output"
-  ).length;
-  const resultId = makeId("result");
-  const result = {
-    id: resultId,
-    kind: "result",
-    assetId: imageAssetId,
-    taskId,
-    title: `\u751F\u6210\u7ED3\u679C ${existingResults + 1}`,
-    position: { x: task.position.x + 560, y: task.position.y + existingResults * 260 }
-  };
-  return {
-    ...graph,
-    nodes: [...graph.nodes, result],
-    edges: [
-      ...graph.edges,
-      { id: makeId("edge"), source: taskId, target: resultId, kind: "output" }
-    ]
-  };
-}
-
-// src/domain/resultText.ts
-function compactText(text) {
-  return text.replace(/\s+/g, " ").trim();
-}
-function isImageOnlyAcknowledgement(text) {
-  const compact = compactText(text);
-  if (!compact || compact.length > 300) return false;
-  return /^(?:已按.{0,20}(?:要求|指示).{0,12}(?:处理|修改|生成)?完成|已完成(?:本次)?(?:处理|修改|生成)?|已为你(?:完成|生成|修改|处理)|(?:图片|图像|生成|修改|处理)(?:已)?完成)(?:[：:，,。.!！\s]|$)/.test(compact);
-}
-function normalizeResultText(text, hasImages, provider) {
-  const trimmed = text?.trim() ?? "";
-  if (globalThis.__jsbChatOpensPolicy?.isTemporaryProgressText({ provider, text: trimmed })) return "";
-  if (!hasImages) return trimmed;
-  if (compactText(trimmed).length <= 2 || isImageOnlyAcknowledgement(trimmed)) return "";
-  return trimmed;
-}
-
-// src/integration/taskFlow.ts
-function resolveTaskConversationUrl(message, senderUrl) {
-  if (message.type === "TASK_ERROR" && message.reason === "conversation_unavailable") {
-    return void 0;
-  }
-  return providerIdForUrl(senderUrl) ? senderUrl : message.conversationUrl;
-}
-function resolveExecutionConversationUrl(graph, task) {
-  const isTemp = (url) => Boolean(url) && (
-    globalThis.__jsbChatOpensPolicy?.isTemporaryConversationUrl?.(url) === true
-    || /^https:\/\/[^/]+\/c\/local-/i.test(String(url))
-  );
-  if (task.conversationUrl && !isTemp(task.conversationUrl)) return task.conversationUrl;
-  if (!task.conversationParentTaskId) return void 0;
-  const parent = graph.nodes.find(
-    (node) => node.id === task.conversationParentTaskId && node.kind === "task"
-  );
-  return parent?.conversationUrl && !isTemp(parent.conversationUrl) ? parent.conversationUrl : void 0;
-}
-function isGeminiMirrorConversationUrl(url, title = "") {
-  try {
-    const parsed = new URL(url);
-    const isGeminiTitle = /gemini/i.test(String(title)) && !/镜像/.test(String(title));
-    const isVehicleSelectionPage = /^\/Web\/List\.html$/i.test(parsed.pathname);
-    return parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.port
-      && isChatOpensHostname(parsed.hostname)
-      && !isVehicleSelectionPage
-      && (/^\/app(?:\/|$)/i.test(parsed.pathname) || isGeminiTitle);
-  } catch {
-    return false;
-  }
-}
-function isGeminiMirrorConversationTab(tab) {
-  const title = String(tab?.title || "");
-  const isGeminiMirrorSession = tab?.siteId === "geminiMirror";
-  const isGeminiChatOpensSession = tab?.siteId === "chatopens" && /gemini/i.test(title) && !/镜像/.test(title);
-  return (isGeminiMirrorSession || isGeminiChatOpensSession)
-    && isGeminiMirrorConversationUrl(tab?.url, title);
-}
-async function getSavedGeminiMirrorSession() {
-  const stored = await chrome.storage.local.get("geminiMirrorSession");
-  const session = stored.geminiMirrorSession;
-  const title = typeof session?.title === "string" ? session.title : "";
-  return typeof session?.url === "string" && isGeminiMirrorConversationUrl(session.url, title)
-    ? { url: session.url, title }
-    : null;
-}
-async function rememberGeminiMirrorSession(tab) {
-  if (!isGeminiMirrorConversationTab(tab)) return false;
-  await chrome.storage.local.set({ geminiMirrorSession: { url: tab.url, title: String(tab.title || "") } });
-  return true;
-}
-chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
-  if (changeInfo.status === "complete") void rememberGeminiMirrorSession(tab).catch(() => {});
-});
-async function openGeminiMirrorTab(active = true) {
-  const tabs = await chrome.tabs.query({});
-  const saved = await getSavedGeminiMirrorSession();
-  const conversations = tabs.filter(isGeminiMirrorConversationTab);
-  const selected = conversations.find((tab) => saved && tab.url === saved.url)
-    ?? conversations.find((tab) => tab.active)
-    ?? conversations.at(-1);
-  if (selected) {
-    await rememberGeminiMirrorSession(selected);
-    if (active && selected.active !== true) await chrome.tabs.update(selected.id, { active: true });
-    return { opened: false, reused: true, tabId: selected.id, url: selected.url };
-  }
-  const url = saved?.url ?? "https://www.chatopens.net/Web/List.html";
-  const existing = saved ? null : tabs.find((tab) => tab.siteId === "geminiMirror");
-  if (existing) {
-    if (active && existing.active !== true) await chrome.tabs.update(existing.id, { active: true });
-    return { opened: false, reused: true, tabId: existing.id, url: existing.url };
-  }
-  const tab = await chrome.tabs.create({ url, active, siteId: "geminiMirror" });
-  return { opened: true, reused: false, tabId: tab?.id, url: tab?.url ?? url };
-}
-async function resolveGeminiMirrorConversationUrl(savedUrl) {
-  const tabs = await chrome.tabs.query({});
-  const conversations = tabs.filter(isGeminiMirrorConversationTab);
-  const selected = conversations.find((tab) => savedUrl && tab.url === savedUrl)
-    ?? conversations.find((tab) => tab.active)
-    ?? conversations.at(-1);
-  if (!selected) {
-    const savedSession = await getSavedGeminiMirrorSession();
-    if (savedSession) return savedSession.url;
-    jsbDiagWrite("bg", "Gemini 镜像会话路由未找到可用会话", {
-      tabCount: tabs.length,
-      tabSummary: tabs.slice(0, 20).map((tab) => {
-        let isChatOpensPage = false;
-        let pathname = "";
-        try {
-          const parsed = new URL(tab.url);
-          isChatOpensPage = parsed.protocol === "https:" && isChatOpensHostname(parsed.hostname);
-          pathname = parsed.pathname;
-        } catch {}
-        const siteId = typeof tab.siteId === "string" ? tab.siteId : "";
-        const isAppPath = /^\/app(?:\/|$)/i.test(pathname);
-        const isVehicleSelectionPage = /^\/Web\/List\.html$/i.test(pathname);
-        const isGeminiTitle = /gemini/i.test(String(tab.title || "")) && !/镜像/.test(String(tab.title || ""));
-        return [
-          Number.isInteger(tab.id) ? tab.id : "",
-          siteId,
-          tab.active === true ? 1 : 0,
-          isChatOpensPage ? 1 : 0,
-          isAppPath ? 1 : 0,
-          isVehicleSelectionPage ? 1 : 0,
-          isGeminiTitle ? 1 : 0
-        ].join("|");
-      })
-    });
-    throw new Error("请先点击“Gemini 镜像”入口，在选车页选车并进入 Gemini 对话后再运行任务");
-  }
-  return selected.url;
-}
-async function resolveExecutionMirrorRoot(task, savedUrl) {
-  const taskProviderKey = task ? `taskAiProvider:${task.id}` : "";
-  const mirrorKey = task ? `taskMirror:${task.id}` : "";
-  const legacyKey = task ? `taskProvider:${task.id}` : "";
-  const stored = await chrome.storage.local.get([taskProviderKey, mirrorKey, legacyKey, "preferredAiProvider"]);
-  const selectedProvider = stored[taskProviderKey];
-  if (selectedProvider === "geminiMirror") return resolveGeminiMirrorConversationUrl(savedUrl);
-  if (selectedProvider === "gemini" || selectedProvider === "chatgpt") {
-    return globalThis.__jsbAiProviderPolicy?.rootForProvider(selectedProvider);
-  }
-  if (selectedProvider === "chatopens" || selectedProvider === "chatopensWork") {
-    const mirror = stored[mirrorKey];
-    return CHATOPENS_MIRROR_ROOTS[mirror] ?? await preferredMirrorRoot();
-  }
-  // Existing per-task mirror choices stay attached to ChatOpens and never share the new platform setting.
-  const mirror = stored[mirrorKey];
-  if (CHATOPENS_MIRROR_ROOTS[mirror]) return CHATOPENS_MIRROR_ROOTS[mirror];
-  const legacy = stored[legacyKey];
-  if (legacy === "chatopens") return await preferredMirrorRoot();
-  if (CHATOPENS_MIRROR_ROOTS[legacy]) return CHATOPENS_MIRROR_ROOTS[legacy];
-  if (stored.preferredAiProvider === "geminiMirror") return resolveGeminiMirrorConversationUrl(savedUrl);
-  return preferredAiProviderRoot(stored.preferredAiProvider);
-}
-async function resolveTaskExecutionUrl(graph, task) {
-  const savedUrl = resolveExecutionConversationUrl(graph, task);
-  const selection = task ? await chrome.storage.local.get(`taskAiProvider:${task.id}`) : {};
-  const selectedProvider = selection?.[`taskAiProvider:${task.id}`];
-  if (selectedProvider === "geminiMirror") return resolveExecutionMirrorRoot(task, savedUrl);
-  if (["chatopens", "chatopensWork", "gemini", "chatgpt"].includes(selectedProvider)) {
-    const expectedProvider = selectedProvider === "chatopensWork" ? "chatopens" : selectedProvider;
-    if (providerIdForUrl(savedUrl) === expectedProvider) return savedUrl;
-    return resolveExecutionMirrorRoot(task);
-  }
-  return savedUrl ?? resolveExecutionMirrorRoot(task);
-}
-async function taskUsesGeminiMirrorSession(task) {
-  if (!task?.id) return false;
-  const stored = await chrome.storage.local.get([
-    `taskAiProvider:${task.id}`, `taskMirror:${task.id}`, `taskProvider:${task.id}`, "preferredAiProvider"
-  ]);
-  const selectedProvider = stored[`taskAiProvider:${task.id}`];
-  if (selectedProvider) return selectedProvider === "geminiMirror";
-  if (CHATOPENS_MIRROR_ROOTS[stored[`taskMirror:${task.id}`]]) return false;
-  const legacy = stored[`taskProvider:${task.id}`];
-  if (legacy === "chatopens" || CHATOPENS_MIRROR_ROOTS[legacy]) return false;
-  return stored.preferredAiProvider === "geminiMirror";
-}
-async function taskUsesChatOpensWorkProfile(graph, task) {
-  if (!task?.id) return false;
-  const taskProviderKey = `taskAiProvider:${task.id}`;
-  const mirrorKey = `taskMirror:${task.id}`;
-  const legacyKey = `taskProvider:${task.id}`;
-  const stored = await chrome.storage.local.get([taskProviderKey, mirrorKey, legacyKey, "preferredAiProvider"]);
-  const selectedProvider = stored[taskProviderKey];
-  if (selectedProvider) return selectedProvider === "chatopensWork";
-  if (CHATOPENS_MIRROR_ROOTS[stored[mirrorKey]]) return false;
-  const legacy = stored[legacyKey];
-  if (legacy === "chatopens" || CHATOPENS_MIRROR_ROOTS[legacy]) return false;
-  if (resolveExecutionConversationUrl(graph, task)) {
-    if (!task.conversationParentTaskId) return false;
-    const parentProviderKey = `taskAiProvider:${task.conversationParentTaskId}`;
-    const parentStored = await chrome.storage.local.get(parentProviderKey);
-    if (parentStored[parentProviderKey] !== "chatopensWork") return false;
-  } else if (stored.preferredAiProvider !== "chatopensWork") {
-    return false;
-  }
-  await chrome.storage.local.set({ [taskProviderKey]: "chatopensWork" });
-  return true;
-}
-async function resolveAgentTestSiteId(graph, task) {
-  const taskProviderKey = `taskAiProvider:${task.id}`;
-  const mirrorKey = `taskMirror:${task.id}`;
-  const legacyKey = `taskProvider:${task.id}`;
-  const stored = await chrome.storage.local.get([taskProviderKey, mirrorKey, legacyKey, "preferredAiProvider"]);
-  const selectedProvider = stored[taskProviderKey];
-  if (["chatopens", "chatopensWork", "gemini", "chatgpt", "geminiMirror"].includes(selectedProvider)) return selectedProvider;
-  const localChatOpensChoice = CHATOPENS_MIRROR_ROOTS[stored[mirrorKey]]
-    || stored[legacyKey] === "chatopens"
-    || CHATOPENS_MIRROR_ROOTS[stored[legacyKey]];
-  if (!localChatOpensChoice && stored.preferredAiProvider === "geminiMirror") return "geminiMirror";
-  const savedProvider = providerIdForUrl(resolveExecutionConversationUrl(graph, task));
-  if (savedProvider) return savedProvider;
-  if (localChatOpensChoice) return "chatopens";
-  return ["chatopens", "chatopensWork", "gemini", "chatgpt", "geminiMirror"].includes(stored.preferredAiProvider)
-    ? stored.preferredAiProvider
-    : "chatopens";
-}
-function listAgentTestSites() {
-  return AGENT_TEST_SITES.map(({ siteId, label, provider }) => ({ siteId, label, provider }));
-}
-function agentTestSiteLabel(siteId) {
-  return AGENT_TEST_SITES.find((site) => site.siteId === siteId)?.label;
-}
-async function createAgentTestDetailProject(projectName, siteId, tasks) {
-  if (!agentTestSiteLabel(siteId)) return { ok: false, error: "Unregistered site identifier." };
-  return agentTestProjectWrites.run("create-detail-project", async () => {
-    const name = projectName.trim();
-    const existingProjects = await projectRepository.listProjects();
-    if (existingProjects.some((project) => typeof project.name === "string" && project.name.trim() === name)) {
-      return { ok: false, error: "Project name already exists." };
-    }
-    const now = Date.now();
-    const nodes = tasks.map((task, index) => ({
-      id: `task-${crypto.randomUUID()}`,
-      kind: "task",
-      name: task.name,
-      prompt: task.prompt,
-      aspectRatio: task.aspectRatio,
-      aspectRatioEnabled: true,
-      position: { x: 80 + (index % 3) * 760, y: 80 + Math.floor(index / 3) * 560 },
-      inputEdgeOrder: [],
-      runCount: 0,
-      status: "idle"
-    }));
-    const project = {
-      id: `project-${crypto.randomUUID()}`,
-      name,
-      graph: { nodes, edges: [] },
-      createdAt: now,
-      updatedAt: now
-    };
-    const providerSettings = Object.fromEntries(
-      nodes.map((task) => [`taskAiProvider:${task.id}`, siteId])
-    );
-    await chrome.storage.local.set(providerSettings);
-    try {
-      await projectRepository.database.projects.add(project);
-    } catch (error) {
-      await chrome.storage.local.remove(Object.keys(providerSettings)).catch(() => {});
-      throw error;
-    }
-    return {
-      ok: true,
-      projectId: project.id,
-      projectName: project.name,
-      tasks: nodes.map(({ id, name: taskName, status, aspectRatio }) => ({
-        id,
-        name: taskName,
-        status,
-        aspectRatio,
-        referenceCount: 0
-      }))
-    };
-  });
-}
-function isSafeAgentTestId(value, prefix) {
-  return typeof value === "string"
-    && value.length <= 128
-    && new RegExp(`^${prefix}-[A-Za-z0-9][A-Za-z0-9_-]*$`).test(value);
-}
-function sanitizeAgentTestName(value) {
-  if (typeof value !== "string") return "未命名任务";
-  const name = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return name || "未命名任务";
-}
-function safeAgentTestPromptPreview(value) {
-  return typeof value === "string"
-    ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 180)
-    : "";
-}
-var AGENT_TEST_CONTEXT_ERROR_CODES = new Set([
-  "agent_test_inspect_tab_ready_timeout",
-  "agent_test_context_project_load_failed",
-  "agent_test_context_task_lookup_failed",
-  "agent_test_context_site_resolution_failed",
-  "agent_test_context_conversation_url_resolution_failed",
-  "agent_test_context_platform_validation_failed",
-  "agent_test_context_requested_site_validation_failed",
-  "agent_test_context_input_collection_failed",
-  "agent_test_context_prompt_composition_failed",
-  "agent_test_context_reference_mode_read_failed",
-  "agent_test_context_global_references_read_failed",
-  "agent_test_context_reference_hash_failed",
-  "agent_test_context_task_state_lookup_failed",
-  "agent_test_context_eligibility_check_failed",
-  "agent_test_context_prompt_hash_failed",
-  "agent_test_context_summary_site_label_failed",
-  "agent_test_context_summary_task_name_failed",
-  "agent_test_context_summary_prompt_preview_failed",
-  "agent_test_context_summary_reference_count_failed",
-  "agent_test_context_summary_task_status_failed",
-  "agent_test_context_summary_aspect_ratio_failed",
-  "agent_test_context_summary_object_build_failed",
-  "agent_test_context_binding_object_build_failed",
-  "agent_test_context_result_reference_count_failed",
-  "agent_test_context_result_assembly_failed_type_error",
-  "agent_test_context_result_assembly_failed_reference_error",
-  "agent_test_context_result_assembly_failed_range_error",
-  "agent_test_context_result_assembly_failed_syntax_error",
-  "agent_test_context_result_assembly_failed_other_error"
-]);
-function agentTestContextErrorCode(error) {
-  return AGENT_TEST_CONTEXT_ERROR_CODES.has(error?.errorCode) ? error.errorCode : undefined;
-}
-function agentTestContextErrorKind(error) {
-  try {
-    switch (error?.name) {
-      case "TypeError": return "type_error";
-      case "ReferenceError": return "reference_error";
-      case "RangeError": return "range_error";
-      case "SyntaxError": return "syntax_error";
-      default: return "other_error";
-    }
-  } catch {
-    return "other_error";
-  }
-}
-function createAgentTestContextFailure(errorCode, cause) {
-  const reportedCode = errorCode === "agent_test_context_result_assembly_failed"
-    ? `${errorCode}_${agentTestContextErrorKind(cause)}`
-    : errorCode;
-  const error = new Error("Agent test task context failed.");
-  if (AGENT_TEST_CONTEXT_ERROR_CODES.has(reportedCode)) error.errorCode = reportedCode;
-  return error;
-}
-async function agentTestSha256(value) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-async function agentTestTaskContext(projectId, taskId, requestedSiteId) {
-  let errorCode = "agent_test_context_project_load_failed";
-  try {
-    const project = await projectRepository.loadProject(projectId);
-    if (!project) throw new Error();
-    errorCode = "agent_test_context_task_lookup_failed";
-    const task = project.graph.nodes.find((node) => node.id === taskId && node.kind === "task");
-    if (!task) throw new Error();
-    errorCode = "agent_test_context_site_resolution_failed";
-    const siteId = await resolveAgentTestSiteId(project.graph, task);
-    errorCode = "agent_test_context_conversation_url_resolution_failed";
-    const conversationUrl = await resolveTaskExecutionUrl(project.graph, task);
-    errorCode = "agent_test_context_platform_validation_failed";
-    if (!agentTestSiteLabel(siteId) || siteId === "gemini") throw new Error();
-    errorCode = "agent_test_context_requested_site_validation_failed";
-    if (requestedSiteId && requestedSiteId !== siteId) throw new Error();
-
-    errorCode = "agent_test_context_input_collection_failed";
-    const inputs = getTaskInputs(project.graph, taskId);
-    const connectedText = inputs
-      .filter((input) => input.node.kind === "text" || input.node.kind === "text_result")
-      .map((input) => input.node.text)
-      .filter((value) => typeof value === "string" && value);
-    errorCode = "agent_test_context_prompt_composition_failed";
-    const prompt = composeTaskPrompt({
-      connectedText,
-      prompt: task.prompt,
-      aspectRatio: task.aspectRatio ?? "auto",
-      aspectRatioEnabled: task.aspectRatioEnabled ?? false,
-      transparentBackground: task.transparentBackground ?? false
-    });
-    errorCode = "agent_test_context_input_collection_failed";
-    const inputNodeIds = inputs.map((input) => input.node.id);
-    errorCode = "agent_test_context_reference_mode_read_failed";
-    const refModeStored = await chrome.storage.local.get(`taskRefMode:${taskId}`);
-    const refMode = refModeStored[`taskRefMode:${taskId}`] === "global" ? "global" : "linked";
-    errorCode = "agent_test_context_global_references_read_failed";
-    const globalStored = refMode === "global" ? await chrome.storage.local.get("globalRefImages").catch(() => ({})) : {};
-    const globalRefs = Array.isArray(globalStored.globalRefImages) ? globalStored.globalRefImages : [];
-    errorCode = "agent_test_context_input_collection_failed";
-    const linkedReferences = inputs
-      .filter((input) => input.node.kind === "image" || input.node.kind === "file" || input.node.kind === "result")
-      .map((input) => ({ id: input.node.id, kind: input.node.kind, assetId: input.node.assetId }));
-    errorCode = "agent_test_context_reference_hash_failed";
-    const globalReferenceHashes = [];
-    for (const reference of globalRefs) {
-      globalReferenceHashes.push(await agentTestSha256(String(reference?.base64 || "")));
-    }
-    const referenceHash = await agentTestSha256(JSON.stringify({ linkedReferences, globalReferenceHashes }));
-    errorCode = "agent_test_context_task_state_lookup_failed";
-    const key = createTaskScopeKey(projectId, taskId);
-    const submissionState = agentTestSubmissionStates.get(key)
-      || (task.status === "idle" && !task.lastRunId ? "not_submitted" : "unknown");
-    errorCode = "agent_test_context_eligibility_check_failed";
-    const eligibility = canPrepareAgentTestTask({
-      taskStatus: task.status || "idle",
-      queueFailure: queue.failed?.[key] || "none",
-      submissionState,
-      isRunning: queue.running.includes(key),
-      isWaiting: queue.waiting.includes(key),
-      hasPendingScope: pendingScopes.has(key),
-      hasPendingRetry: retryStates.get(key)?.pending === true
-    });
-    errorCode = "agent_test_context_prompt_hash_failed";
-    const promptHash = await agentTestSha256(prompt);
-    errorCode = "agent_test_context_summary_site_label_failed";
-    const summarySiteLabel = agentTestSiteLabel(siteId);
-    errorCode = "agent_test_context_summary_task_name_failed";
-    const summaryTaskName = sanitizeAgentTestName(task.title || task.name);
-    errorCode = "agent_test_context_summary_prompt_preview_failed";
-    const summaryPromptPreview = safeAgentTestPromptPreview(prompt);
-    errorCode = "agent_test_context_summary_reference_count_failed";
-    const summaryReferenceCount = refMode === "global" ? globalRefs.length : linkedReferences.length;
-    errorCode = "agent_test_context_summary_task_status_failed";
-    const summaryTaskStatus = task.status || "idle";
-    errorCode = "agent_test_context_summary_aspect_ratio_failed";
-    const summaryAspectRatio = ["1:1", "3:4", "4:3", "4:5", "5:4", "2:3", "3:2", "9:16", "16:9", "21:9"].includes(task.aspectRatio)
-      ? task.aspectRatio
-      : "auto";
-    errorCode = "agent_test_context_summary_object_build_failed";
-    const summary = {
-      projectId,
-      taskId,
-      siteId,
-      siteLabel: summarySiteLabel,
-      taskName: summaryTaskName,
-      promptPreview: summaryPromptPreview,
-      aspectRatio: summaryAspectRatio,
-      referenceCount: summaryReferenceCount,
-      status: summaryTaskStatus
-    };
-    errorCode = "agent_test_context_binding_object_build_failed";
-    const binding = {
-      projectId,
-      taskId,
-      siteId,
-      promptHash,
-      inputNodeIds,
-      referenceHash
-    };
-    errorCode = "agent_test_context_result_reference_count_failed";
-    const resultReferenceCount = summary.referenceCount;
-    errorCode = "agent_test_context_result_assembly_failed";
-    return {
-      project,
-      task,
-      key,
-      siteId,
-      conversationUrl,
-      prompt,
-      binding,
-      eligible: eligibility,
-      referenceCount: resultReferenceCount,
-      summary
-    };
-  } catch (cause) {
-    throw createAgentTestContextFailure(errorCode, cause);
-  }
-}
-async function listAgentTestTasks() {
-  await schedulerReady;
-  const projects = await projectRepository.listProjects();
-  const entries = [];
-  for (const project of projects) {
-    if (!isSafeAgentTestId(project.id, "project")) continue;
-    for (const task of project.graph.nodes.filter((node) => node.kind === "task")) {
-      if (!isSafeAgentTestId(task.id, "task")) continue;
-      entries.push({ project, task, inputs: getTaskInputs(project.graph, task.id) });
-    }
-  }
-  const referenceModeKeys = entries.map(({ task }) => `taskRefMode:${task.id}`);
-  const stored = await chrome.storage.local.get([...referenceModeKeys, "globalRefImages"]);
-  const globalRefs = Array.isArray(stored.globalRefImages) ? stored.globalRefImages : [];
-  const tasks = [];
-  for (const { project, task, inputs } of entries) {
-    const resolvedSiteId = await resolveAgentTestSiteId(project.graph, task);
-    const siteId = agentTestSiteLabel(resolvedSiteId) ? resolvedSiteId : "unsupported";
-    const usesGlobalReferences = stored[`taskRefMode:${task.id}`] === "global";
-    const referenceCount = usesGlobalReferences
-      ? globalRefs.length
-      : inputs.filter((input) => ["image", "file", "result"].includes(input.node.kind)).length;
-    tasks.push({
-      projectId: project.id,
-      projectName: sanitizeAgentTestName(project.name),
-      taskId: task.id,
-      taskName: sanitizeAgentTestName(task.title || task.name),
-      siteId,
-      provider: AGENT_TEST_SITES.find((site) => site.siteId === siteId)?.provider || "unsupported",
-      status: task.status || "idle",
-      referenceCount
-    });
-  }
-  return tasks;
-}
-async function openAgentTestSite(siteId) {
-  if (!agentTestSiteLabel(siteId)) throw new Error("Unregistered agent test site.");
-  if (siteId === "geminiMirror") {
-    const { opened, reused } = await openGeminiMirrorTab(false);
-    return { opened, reused, siteId };
-  }
-  const tabs = await chrome.tabs.query({});
-  if (tabs.some((tab) => tab?.siteId === siteId)) {
-    return { opened: false, reused: true, siteId };
-  }
-  const url = siteId === "chatopens" || siteId === "chatopensWork"
-    ? await preferredMirrorRoot()
-    : "https://chatgpt.com/";
-  await chrome.tabs.create({
-    url,
-    active: false,
-    siteId
-  });
-  return { opened: true, reused: false, siteId };
-}
-async function inspectAgentTestTask(projectId, taskId, siteId) {
-  await schedulerReady;
-  const context = await agentTestTaskContext(projectId, taskId, siteId);
-  const mapped = await tabRegistry.ensure(context.key, context.conversationUrl, context.siteId);
-  if (mapped?.tabId === void 0) return { ok: true, mapped: false, siteId: context.siteId, siteLabel: agentTestSiteLabel(context.siteId), summary: context.summary };
-  await waitForTabReady(mapped.tabId, 12_000, "agent_test_inspect_tab_ready_timeout");
-  const tab = await chrome.tabs.get(mapped.tabId);
-  if (!tab || !tabRegistry.matchesTargetSite(tab, context.siteId)
-    || !tabRegistry.matchesTargetConversation(tab, mapped.conversationUrl || context.conversationUrl, context.siteId)) {
-    return { ok: true, mapped: false, siteId: context.siteId, siteLabel: agentTestSiteLabel(context.siteId), summary: context.summary };
-  }
-  const snapshot = await chrome.tabs.sendMessage(mapped.tabId, { type: "AGENT_TEST_INSPECT" });
-  if (!snapshot || snapshot.ok !== true) return { ok: true, mapped: true, ready: false, siteId: context.siteId, siteLabel: agentTestSiteLabel(context.siteId), summary: context.summary };
-  return {
-    ok: true,
-    mapped: true,
-    ready: snapshot.composerState === "ready",
-    siteId: context.siteId,
-    siteLabel: agentTestSiteLabel(context.siteId),
-    summary: context.summary,
-    snapshot: {
-      origin: snapshot.origin,
-      composerLabel: snapshot.composerLabel,
-      composerState: snapshot.composerState,
-      visibleControls: snapshot.visibleControls,
-      uploadMenuLabels: snapshot.uploadMenuLabels,
-      fileInputs: snapshot.fileInputs,
-      attachmentCount: snapshot.attachmentCount,
-      diagnosticSteps: snapshot.diagnosticSteps
-    }
-  };
-}
-async function prepareAgentTestTask(projectId, taskId, siteId) {
-  await schedulerReady;
-  const inspection = await inspectAgentTestTask(projectId, taskId, siteId);
-  if (!inspection.mapped || !inspection.ready) throw new Error("目标页面输入框尚未就绪，不能准备后台测试");
-  const context = await agentTestTaskContext(projectId, taskId, siteId);
-  if (!context.eligible) throw new Error("该任务正在运行、已提交或提交状态不明确，不能准备后台测试");
-  return agentTestApprovals.prepare(context.binding, context.summary);
-}
-async function previewAgentTestApproval(approvalId) {
-  await schedulerReady;
-  const approval = agentTestApprovals.peek(approvalId);
-  if (!approval) return { ok: false, error: "审批已过期或不存在" };
-  try {
-    const context = await agentTestTaskContext(approval.binding.projectId, approval.binding.taskId, approval.binding.siteId);
-    if (!context.eligible || !agentTestApprovals.read(approvalId, context.binding)) {
-      agentTestApprovals.deny(approvalId);
-      return { ok: false, error: "任务或输入已变化，请重新准备" };
-    }
-    const inspection = await inspectAgentTestTask(approval.binding.projectId, approval.binding.taskId, approval.binding.siteId);
-    if (!inspection.mapped || !inspection.ready) {
-      agentTestApprovals.deny(approvalId);
-      return { ok: false, error: "目标页面输入框尚未就绪，请重新准备" };
-    }
-    return { ok: true, approvalId, expiresAt: approval.expiresAt, ...context.summary };
-  } catch {
-    agentTestApprovals.deny(approvalId);
-    return { ok: false, error: "任务或平台已变化，请重新准备" };
-  }
-}
-function isTrustedAgentTestSender(sender) {
-  return sender?.id === chrome.runtime.id && sender?.agentTestBridge === true && !sender?.tab;
-}
-async function getAgentTestTaskStatus(projectId, taskId) {
-  await schedulerReady;
-  const project = await projectRepository.loadProject(projectId);
-  const task = project?.graph.nodes.find((node) => node.id === taskId && node.kind === "task");
-  if (!project || !task) return { ok: false, error: "任务不存在" };
-  const key = createTaskScopeKey(projectId, taskId);
-  const siteId = await resolveAgentTestSiteId(project.graph, task);
-  const inputs = getTaskInputs(project.graph, taskId);
-  const refModeStored = await chrome.storage.local.get(`taskRefMode:${taskId}`);
-  let referenceCount = inputs.filter((input) => ["image", "file", "result"].includes(input.node.kind)).length;
-  if (refModeStored[`taskRefMode:${taskId}`] === "global") {
-    const globalStored = await chrome.storage.local.get("globalRefImages").catch(() => ({}));
-    referenceCount = Array.isArray(globalStored.globalRefImages) ? globalStored.globalRefImages.length : 0;
-  }
-  const status = queue.running.includes(key) ? "running"
-    : queue.waiting.includes(key) ? "queued"
-      : task.status || "idle";
-  return {
-    ok: true,
-    projectId,
-    taskId,
-    taskName: sanitizeAgentTestName(task.title || task.name),
-    siteId: agentTestSiteLabel(siteId) ? siteId : "unsupported",
-    status,
-    failure: typeof queue.failed?.[key] === "string" ? queue.failed[key] : undefined,
-    referenceCount
-  };
-}
-async function waitForAgentTestTask(projectId, taskId, timeoutMs = 30_000) {
-  const startedAt = Date.now();
-  let status;
-  do {
-    status = await getAgentTestTaskStatus(projectId, taskId);
-    if (!status.ok || !["running", "queued", "generating", "sending"].includes(status.status)) return status;
-    const remaining = timeoutMs - (Date.now() - startedAt);
-    if (remaining <= 0) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(250, remaining)));
-  } while (Date.now() - startedAt < timeoutMs);
-  return { ...status, timedOut: true };
-}
-async function getAgentTestResult(projectId, taskId) {
-  await schedulerReady;
-  const project = await projectRepository.loadProject(projectId);
-  const task = project?.graph.nodes.find((node) => node.id === taskId && node.kind === "task");
-  if (!project || !task) return { ok: false, error: "任务不存在" };
-  const key = createTaskScopeKey(projectId, taskId);
-  const outputs = project.graph.nodes.filter((node) => node.kind === "result" && node.taskId === taskId);
-  return {
-    ok: true,
-    projectId,
-    taskId,
-    status: queue.running.includes(key) ? "running" : queue.waiting.includes(key) ? "queued" : task.status || "idle",
-    deliveryId: typeof task.lastDeliveryId === "string" ? task.lastDeliveryId : undefined,
-    resultCount: outputs.length,
-    results: outputs.slice(-20).map((result) => ({ resultId: result.id, assetId: result.assetId }))
-  };
-}
-
-function decodeBase64(base64, mimeType) {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return new Blob([bytes], { type: mimeType });
-}
-function updateTask(project, taskId, update) {
-  return {
-    ...project,
-    graph: {
-      ...project.graph,
-      nodes: project.graph.nodes.map(
-        (node) => node.id === taskId && node.kind === "task" ? update(node) : node
-      )
-    },
-    updatedAt: Date.now()
-  };
-}
-function appendTextResult(graph, taskId, text, runId, deliveryId) {
-  const task = graph.nodes.find((node) => node.id === taskId && node.kind === "task");
-  if (!task || task.kind !== "task") return graph;
-  const outputCount = graph.edges.filter((edge) => edge.source === taskId && edge.kind === "output").length;
-  const textResultCount = graph.nodes.filter(
-    (node) => node.kind === "text_result" && node.taskId === taskId
-  ).length;
-  const id = `text-result-${crypto.randomUUID()}`;
-  return {
-    ...graph,
-    nodes: [...graph.nodes, {
-      id,
-      kind: "text_result",
-      taskId,
-      title: `\u6587\u5B57\u7ED3\u679C ${textResultCount + 1}`,
-      ...(runId ? { runId } : {}),
-      ...(deliveryId ? { deliveryId } : {}),
-      text,
-      position: { x: task.position.x + 560, y: task.position.y + outputCount * 260 }
-    }],
-    edges: [...graph.edges, {
-      id: `edge-${crypto.randomUUID()}`,
-      source: taskId,
-      target: id,
-      kind: "output"
-    }]
-  };
-}
-async function applyTaskMessage(project, message, saveAsset) {
-  if (message.projectId !== project.id) return project;
-  const existingTask = project.graph.nodes.find((node) => node.id === message.taskId && node.kind === "task");
-  if (message.type === "TASK_RESULT" && message.deliveryId && existingTask?.lastDeliveryId === message.deliveryId) return project;
-  if (message.type === "TASK_STATUS") {
-    return updateTask(project, message.taskId, (task) => ({
-      ...task,
-      status: message.status,
-      statusDetail: message.detail
-    }));
-  }
-  if (message.type === "TASK_ERROR") {
-    const manual = classifyTaskError(message.reason) !== "recoverable";
-    return updateTask(project, message.taskId, (task) => ({
-      ...task,
-      status: manual ? "manual_action" : "failed",
-      statusDetail: message.detail,
-      conversationUrl: message.reason === "conversation_unavailable" ? task.conversationUrl : message.conversationUrl ?? task.conversationUrl
-    }));
-  }
-  let graph = project.graph;
-  for (const [resultIndex,image] of message.images.entries()) {
-    const assetId = await saveAsset(globalThis.__hjSpool?.blobFor(image) || decodeBase64(image.base64, image.mimeType));
-    graph = appendResult(graph, message.taskId, assetId);
-    graph = { ...graph, nodes: graph.nodes.map((node) => node.kind === "result" && node.taskId === message.taskId && node.assetId === assetId
-      ? { ...node, runId: message.runId ?? existingTask?.lastRunId, deliveryId: message.deliveryId,
-          ...(message.generationSnapshot ? {generationSnapshot:message.generationSnapshot} : {}),
-          resultIndex, ...(image.sha256?{resultHash:image.sha256}:{}),
-          ...(image.sourceKind ? {sourceKind:image.sourceKind} : {}) }
-      : node) };
-  }
-  const responseText = normalizeResultText(message.responseText, message.images.length > 0, providerIdForUrl(message.conversationUrl));
-  const hasResponseText = Boolean(responseText);
-  if (hasResponseText) graph = appendTextResult(graph, message.taskId, responseText, message.runId ?? existingTask?.lastRunId, message.deliveryId);
-  // 要图却只回文字：任务算完成（文字已经作为「文字结果」节点挂在任务右侧），
-  // 但要把原因写在任务卡上，避免用户以为图漏了。
-  if (hasResponseText && message.generationSnapshot) graph = { ...graph, nodes:graph.nodes.map(node =>
-    node.kind==="text_result" && node.taskId===message.taskId && node.deliveryId===message.deliveryId
-      ? {...node,generationSnapshot:message.generationSnapshot} : node) };
-  const wantedImageButGotText = Boolean(message.imageResultExpected) && message.images.length === 0;
-  const withResults = { ...project, graph, updatedAt: Date.now() };
-  return updateTask(withResults, message.taskId, (task) => ({
-    ...task,
-    status: "completed",
-    statusDetail: wantedImageButGotText
-      ? "AI 只返回了文字，没有生成图片（文字结果已挂在任务右侧）"
-      : message.images.length || hasResponseText
-        ? void 0
-        : "\u5DF2\u5B8C\u6210\uFF0C\u4F46\u6CA1\u6709\u751F\u6210\u5185\u5BB9",
-    runCount: task.runCount + 1,
-    conversationUrl: message.conversationUrl ?? task.conversationUrl,
-    lastResponseText: responseText || void 0,
-    lastDeliveryId: message.deliveryId
-  }));
-}
-
-// src/shared/protocol.ts
-var CHATOPENS_ADAPTER_VERSION = 15;
-var taskTypes = /* @__PURE__ */ new Set([
-  "RUN_TASK",
-  "RUN_ASPECT_VARIANTS",
-  "CANCEL_TASK",
-  "OPEN_TASK_TAB",
-  "CLOSE_TASK_TAB",
-  "OPEN_GEMINI_MIRROR",
-  "HIBERNATE_TASK_TABS",
-  "TASK_STATUS",
-  "TASK_RESULT",
-  "TASK_ERROR",
-  "TASK_MONITOR_STARTED",
-  "TASK_MONITOR_URL_UPDATED",
-  "DOWNLOAD_ASSET",
-  "SHOW_NOTIFICATION",
-  "FETCH_IMAGE",
-  "IMPORT_CANVAS_IMAGE",
-  "CHECK_CHATOPENS_ADAPTER",
-  "CHECK_CHATOPENS_ADAPTER_V11",
-  "CHECK_CHATOPENS_ADAPTER_V12",
-  "EXECUTE_IN_CHATOPENS",
-  "EXECUTE_IN_CHATOPENS_V2",
-  "EXECUTE_IN_CHATOPENS_V3",
-  "EXECUTE_IN_CHATOPENS_V4",
-  "EXECUTE_IN_CHATOPENS_V5",
-  "EXECUTE_AI_TASK_V1"
-]);
-function isExtensionMessage(value) {
-  if (!value || typeof value !== "object") return false;
-  const message = value;
-  if (message.type === "OPEN_GEMINI_MIRROR") return true;
-  if (message.type === "HIBERNATE_TASK_TABS") {
-    return typeof message.projectId === "string" && Array.isArray(message.taskIds) && message.taskIds.every((taskId) => typeof taskId === "string");
-  }
-  return typeof message.type === "string" && taskTypes.has(message.type) && typeof message.projectId === "string" && typeof message.taskId === "string";
-}
-function safeResultPreviewDiagnostic(message) {
-  const isDiagnosticId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
-  if (!message || typeof message !== "object" || message.type !== "RESULT_PREVIEW_DIAGNOSTIC"
-    || !isDiagnosticId(message.projectId) || !isDiagnosticId(message.taskId)
-    || !isDiagnosticId(message.deliveryId)
-    || !message.diagnostic || typeof message.diagnostic !== "object") return null;
-  const source = message.diagnostic;
-  if (typeof source.stage !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(source.stage)) return null;
-  const diagnostic = { stage: source.stage };
-  for (const key of ["projectId", "taskId", "runId", "deliveryId"]) {
-    const value = source[key];
-    if (isDiagnosticId(value)) diagnostic[key] = value;
-  }
-  for (const key of [
-    "at", "imageCount", "resultCount", "taskResultCount", "variantResultCount", "loadedResultCount",
-    "missingResultAssetUrls", "queueWaitMs", "refreshDurationMs", "durationMs", "settledAtMs", "stableAtMs",
-    "settledToStableMs", "settledToSerializationMs", "settledToBackgroundAckMs", "projectPersistenceMs",
-    "canvasAckMs", "attempt", "status"
-  ]) {
-    const value = source[key];
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) diagnostic[key] = value;
-  }
-  if (typeof source.recovered === "boolean") diagnostic.recovered = source.recovered;
-  if (typeof source.persisted === "boolean") diagnostic.persisted = source.persisted;
-  if (typeof source.projectMatches === "boolean") diagnostic.projectMatches = source.projectMatches;
-  if (typeof source.errorName === "string" && /^[A-Za-z][A-Za-z0-9]*Error$/.test(source.errorName)) diagnostic.errorName = source.errorName;
-  return {
-    type: "RESULT_PREVIEW_DIAGNOSTIC",
-    projectId: message.projectId,
-    taskId: message.taskId,
-    ...(isDiagnosticId(message.runId) ? { runId: message.runId } : {}),
-    deliveryId: message.deliveryId,
-    diagnostic
-  };
-}
-
 // node_modules/dexie/import-wrapper.mjs
 var import_dexie = __toESM(require_dexie(), 1);
-var DexieSymbol = Symbol.for("Dexie");
+var DexieSymbol = /* @__PURE__ */ Symbol.for("Dexie");
 var Dexie = globalThis[DexieSymbol] || (globalThis[DexieSymbol] = import_dexie.default);
 if (import_dexie.default.semVer !== Dexie.semVer) {
   throw new Error(`Two different versions of Dexie loaded in the same app: ${import_dexie.default.semVer} and ${Dexie.semVer}`);
@@ -7376,8 +7205,8 @@ var {
 } = Dexie;
 var import_wrapper_default = Dexie;
 
-// src/storage/database.ts
-var NodeCanvasDatabase = class extends import_wrapper_default {
+// background-src/storage/database.js
+var NodeCanvasDatabase = class extends Dexie {
   projects;
   assets;
   runs;
@@ -7401,7 +7230,7 @@ var NodeCanvasDatabase = class extends import_wrapper_default {
 };
 var database = new NodeCanvasDatabase();
 
-// src/storage/projectRepository.ts
+// background-src/storage/projectRepository.js
 function newId(prefix) {
   return `${prefix}-${crypto.randomUUID()}`;
 }
@@ -7493,7 +7322,7 @@ var ProjectRepository = class {
 };
 var projectRepository = new ProjectRepository(database);
 
-// src/shared/chatopensMirror.ts
+// background-src/shared/chatopensMirror.js
 // v0.3.32：仅保留 ChatOpens 镜像平台。4 个镜像网址功能等价，可按可用性切换。
 var CHATOPENS_MIRRORS = [
   { id: "com", label: "ChatOpens · com", note: "www.chatopens.com", root: "https://www.chatopens.com/" },
@@ -7630,7 +7459,7 @@ async function preferredAiProviderRoot(preferredProvider) {
   return globalThis.__jsbAiProviderPolicy?.rootForProvider(provider) ?? preferredMirrorRoot();
 }
 
-// src/background/tabRegistry.ts
+// background-src/background/tabRegistry.js
 var ConversationUnavailableError = class extends Error {
   constructor() {
     super("\u4FDD\u5B58\u7684 ChatOpens \u5BF9\u8BDD\u5DF2\u5931\u6548\uFF0C\u6216\u6807\u7B7E\u9875\u5DF2\u5207\u6362\u5230\u5176\u4ED6\u5BF9\u8BDD");
@@ -7858,8 +7687,7 @@ var TabRegistry = class {
   }
 };
 
-// src/background/taskTabGroup.ts
-// src/background/chatOpensBridge.ts
+// background-src/background/chatOpensBridge.js
 function isCurrentAdapter(value) {
   return Boolean(
     value && typeof value === "object" && value.adapterVersion === CHATOPENS_ADAPTER_VERSION
@@ -8052,7 +7880,290 @@ async function sendWithCurrentChatOpensAdapter(tabs, scripting, tabId, message, 
   }
 }
 
-// src/background/serviceWorker.ts
+// background-src/background/failureAndMetrics.js
+const RESULT_RECOVERY_REASONS = new Set(["image_download_failed", "result_delivery_pending", "result_capture_failed", "submission_unconfirmed"]);
+const AUTO_RECOVERABLE_FAIL_REASONS = new Set([
+  "conversation_unavailable",
+  "selector_missing",
+  "composer_not_ready",
+  "work_mode_unverified",
+  "network_error",
+  "page_not_ready",
+  "timeout",
+  "tab_closed"
+]);
+const MANUAL_FAIL_REASONS = new Set([
+  "login_required",
+  "verification_required",
+  "content_policy",
+  "policy_blocked",
+  "safety_policy",
+  "safety_violation",
+  "manual_action_required",
+  "usage_limited",
+  "submission_unconfirmed"
+]);
+const RECOVERABLE_FAIL_REASONS = AUTO_RECOVERABLE_FAIL_REASONS;
+function deriveTaskErrorReason(error, fallbackReason = "unknown_error") {
+  if (typeof error === "string" && error) return error;
+  if (error && typeof error.reason === "string" && error.reason) return error.reason;
+  const clsPolicy = globalThis.__jsbFailureClassifierPolicy;
+  if (clsPolicy?.normalizeReason) {
+    const normalized = clsPolicy.normalizeReason("", error);
+    if (normalized && normalized !== "unknown_error") return normalized;
+  }
+  const text = String(error?.message || error || "").toLowerCase();
+  if (/login|sign\s*in|登录|登入/.test(text)) return "login_required";
+  if (/captcha|verification|content policy|safety policy|policy blocked/.test(text)) return "manual_action_required";
+  if (/fetch|network|connection|offline|disconnected|service unavailable/.test(text)) return "network_error";
+  if (/not ready|loading|page unavailable|page not ready/.test(text)) return "page_not_ready";
+  if (/selector|composer|input box|send button/.test(text)) return "selector_missing";
+  return fallbackReason;
+}
+function classifyTaskError(reason, error) {
+  const clsPolicy = globalThis.__jsbFailureClassifierPolicy;
+  if (clsPolicy?.classifyFailure) {
+    return clsPolicy.classifyFailure(reason, error).legacyClass;
+  }
+  const normalized = String(reason || error?.reason || "").toLowerCase().trim();
+  const text = `${normalized} ${String(error?.message || "").toLowerCase()}`;
+  if (MANUAL_FAIL_REASONS.has(normalized) || /usage_limited|rate.?limit|login_required|verification_required|captcha|content.?policy|safety.?policy|policy.?blocked|policy.?violation/.test(text)) return "manual";
+  if (AUTO_RECOVERABLE_FAIL_REASONS.has(normalized) || /selector_missing|composer_not_ready|network_error|page_not_ready|conversation_unavailable|tab_closed|timeout/.test(text)) return "recoverable";
+  return "permanent";
+}
+let taskMetricsLogCache = null;
+async function ensureTaskMetricsLoaded() {
+  if (Array.isArray(taskMetricsLogCache)) return taskMetricsLogCache;
+  try {
+    const stored = await chrome.storage.local.get(taskMetricsPolicy?.STORAGE_KEY || "jsbTaskMetricsLog");
+    const list = stored?.[taskMetricsPolicy?.STORAGE_KEY || "jsbTaskMetricsLog"];
+    taskMetricsLogCache = Array.isArray(list) ? list : [];
+  } catch {
+    taskMetricsLogCache = [];
+  }
+  return taskMetricsLogCache;
+}
+function recordTaskMetric(entry) {
+  if (!taskMetricsPolicy?.appendMetricEntry) return;
+  const current = Array.isArray(taskMetricsLogCache) ? taskMetricsLogCache : [];
+  taskMetricsLogCache = taskMetricsPolicy.appendMetricEntry(current, entry);
+  void chrome.storage.local.set({ [taskMetricsPolicy.STORAGE_KEY]: taskMetricsLogCache }).catch(() => {});
+}
+function countPendingRetries() {
+  let count = 0;
+  for (const state of retryStates.values()) {
+    if (state?.pending === true) count += 1;
+  }
+  return count;
+}
+/** 任务派发时间戳，供队列看门狗判断是否已超出总时限。 */
+const runningStartedAt = new Map();
+
+// background-src/background/taskScheduler.js
+void collectCompatibilityInfo;
+
+function setQueue(nextQueue) {
+  queue = nextQueue;
+}
+function setQueuePaused(paused) {
+  QUEUE_PAUSED = paused;
+}
+function setMaxConcurrency(value) {
+  MAX_CONCURRENCY = value;
+}
+function setEffectiveConcurrency(value) {
+  EFFECTIVE_CONCURRENCY = value;
+}
+function resetRetryStates() {
+  retryStates = new Map();
+}
+function setRetryStates(nextStates) {
+  retryStates = nextStates;
+}
+
+var MAX_CONCURRENCY = 3;
+var QUEUE_PAUSED = false;
+// 声明期占位值，实际取值由 loadMaxConcurrency() 与冷启动恢复按用户配置解析。
+var EFFECTIVE_CONCURRENCY = 1;
+var CONCURRENCY_COOLDOWN_UNTIL = null;
+var HEAL_STATS = { attempts: 0, recovered: 0 };
+var retryStates = /* @__PURE__ */ new Map();
+var sequentialBatches = /* @__PURE__ */ new Map();
+async function loadMaxConcurrency() {
+  try {
+    const stored = await chrome.storage.local.get("maxConcurrency");
+    const n = globalThis.__jsbFeaturesPolicy?.normalizeMaxConcurrency(stored.maxConcurrency) ?? null;
+    if (n) {
+      MAX_CONCURRENCY = n;
+      EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: n });
+    }
+  } catch (e) {}
+}
+var maxConcurrencyReady = loadMaxConcurrency();
+async function loadQueuePaused() {
+  try {
+    const stored = await chrome.storage.session.get("manualQueuePaused");
+    QUEUE_PAUSED = stored.manualQueuePaused === true;
+  } catch (e) {}
+}
+void loadQueuePaused();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !changes.maxConcurrency) return;
+  const n = globalThis.__jsbFeaturesPolicy?.normalizeMaxConcurrency(changes.maxConcurrency.newValue) ?? null;
+  if (!n || n === MAX_CONCURRENCY) return;
+  MAX_CONCURRENCY = n;
+  // v1.8.6.1：用户改了上限，有效并发必须跟着走，否则调大设置不生效。
+  EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: n, cooling: false });
+  jsbDiagWrite("bg", "并发数已调整", { maxConcurrency: n, effectiveConcurrency: EFFECTIVE_CONCURRENCY });
+  // 立即按新并发数尝试派发更多等待中的任务
+  void globalThis.__hjSpool?.cleanup().catch(()=>{});
+void updateScheduler(async () => void 0);
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "session" || !changes.manualQueuePaused) return;
+  QUEUE_PAUSED = changes.manualQueuePaused.newValue === true;
+  if (!QUEUE_PAUSED) void updateScheduler(async () => void 0);
+});
+// v0.3.28：限流自动恢复——冷却到期后清掉暂停标记并恢复派发。
+// v1.8.6.1：同时把有效并发还原到用户配置值。原实现只清暂停标记，
+// applyRateLimitBackoff() 折半后的 EFFECTIVE_CONCURRENCY 会一直留在低位，
+// 而唯一的回升路径是「每个任务成功 +1」，在限流环境下几乎回不去。
+async function resumeAfterRateLimit({ notify = true } = {}) {
+  try { await chrome.storage.session.remove("rateLimitPausedUntil"); } catch (e) {}
+  CONCURRENCY_COOLDOWN_UNTIL = null;
+  EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: MAX_CONCURRENCY, cooling: false });
+  try { await chrome.alarms.clear("jsb-rate-limit-resume"); } catch (e) {}
+  jsbDiagWrite("bg", "限流冷却结束，恢复队列派发", {
+    maxConcurrency: MAX_CONCURRENCY,
+    effectiveConcurrency: EFFECTIVE_CONCURRENCY
+  });
+  if (notify) {
+    try {
+      await chrome.notifications.create("jsb-rate-limit-resumed", {
+        type: "basic",
+        iconUrl: chrome.runtime.getURL("icon-128.png"),
+        title: "限流暂停已解除",
+        message: "任务队列已恢复自动派发。"
+      });
+    } catch (e) {}
+  }
+  await updateScheduler(async () => void 0);
+  await broadcast({ type: "QUEUE_CHANGED", snapshot: queueSnapshotForDeck() });
+  return {
+    accepted: true,
+    cooling: false,
+    effectiveConcurrency: EFFECTIVE_CONCURRENCY
+  };
+}
+async function clearRateLimitCooldown() {
+  await schedulerReady;
+  return resumeAfterRateLimit({ notify: false });
+}
+function createQueueSnapshot(queue2, pendingScopes2) {
+  return {
+    queue: structuredClone(queue2),
+    pendingScopes: [...pendingScopes2],
+    sequence: taskEventSequence,
+    fleet: {
+      effectiveConcurrency: EFFECTIVE_CONCURRENCY,
+      concurrencyLimit: MAX_CONCURRENCY,
+      cooldownUntil: Number.isFinite(CONCURRENCY_COOLDOWN_UNTIL) && CONCURRENCY_COOLDOWN_UNTIL > Date.now() ? CONCURRENCY_COOLDOWN_UNTIL : null,
+      heal: {
+        attempts: HEAL_STATS.attempts,
+        recovered: HEAL_STATS.recovered,
+        pendingRetry: countPendingRetries()
+      }
+    },
+    retryStates: [...retryStates],
+    sequentialBatches: [...sequentialBatches]
+  };
+}
+function restoreQueueSnapshot(raw) {
+  if (!raw || typeof raw !== "object") return { queue: emptyQueue(), pendingScopes: /* @__PURE__ */ new Map(), retryStates: /* @__PURE__ */ new Map(), sequentialBatches: /* @__PURE__ */ new Map(), sequence: 0 };
+  const snapshot = raw;
+  const queue2 = snapshot.queue;
+  if (!queue2 || !Array.isArray(queue2.waiting) || !Array.isArray(queue2.running) || !Array.isArray(queue2.completed) || !queue2.failed || typeof queue2.failed !== "object") {
+    return { queue: emptyQueue(), pendingScopes: /* @__PURE__ */ new Map(), retryStates: /* @__PURE__ */ new Map(), sequentialBatches: /* @__PURE__ */ new Map(), sequence: 0 };
+  }
+  const pendingScopes2 = [];
+  if (Array.isArray(snapshot.pendingScopes)) {
+    for (const entry of snapshot.pendingScopes) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") continue;
+      const parsed = parseTaskScopeKey(entry[0]);
+      const storedScope = entry[1];
+      const scope = storedScope && typeof storedScope === "object" ? storedScope : {
+        projectId: typeof storedScope === "string" ? storedScope : parsed?.projectId,
+        taskId: parsed?.taskId ?? entry[0]
+      };
+      if (typeof scope.projectId !== "string" || typeof scope.taskId !== "string") continue;
+      pendingScopes2.push([entry[0], structuredClone(scope)]);
+    }
+  }
+  const retryStates2 = Array.isArray(snapshot.retryStates) ? snapshot.retryStates.filter((entry) => {
+    return Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object";
+  }).map(([key, state]) => [key, structuredClone(state)]) : [];
+  const sequentialBatches2 = Array.isArray(snapshot.sequentialBatches) ? snapshot.sequentialBatches.filter((entry) => {
+    return Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string" && entry[1] && typeof entry[1] === "object";
+  }).map(([batchId, batch]) => [batchId, structuredClone(batch)]) : [];
+  return {
+    queue: structuredClone(queue2),
+    pendingScopes: new Map(pendingScopes2),
+    retryStates: new Map(retryStates2),
+    sequentialBatches: new Map(sequentialBatches2),
+    fleet: snapshot.fleet && typeof snapshot.fleet === "object" ? structuredClone(snapshot.fleet) : {},
+    sequence: Number.isSafeInteger(snapshot.sequence) && snapshot.sequence >= 0 ? snapshot.sequence : 0
+  };
+}
+function advance(queue2) {
+  // v1.8.6.1：派发推进统一走 queuePolicy.advanceQueue，参数为「当前有效并发」。
+  // 原实现在此处直接用 EFFECTIVE_CONCURRENCY 算 slots，而它恒为 1，
+  // 导致无论用户把并发配成多少，一次只会放行 1 个任务。
+  return queuePolicy.advanceQueue(queue2, EFFECTIVE_CONCURRENCY);
+}
+function enqueue(queue2, taskIds) {
+  const known = /* @__PURE__ */ new Set([
+    ...queue2.waiting,
+    ...queue2.running
+  ]);
+  const waiting = [...queue2.waiting];
+  const completed = queue2.completed.filter((taskId) => !taskIds.includes(taskId));
+  const failed = { ...queue2.failed };
+  for (const taskId of taskIds) {
+    if (!known.has(taskId)) {
+      known.add(taskId);
+      waiting.push(taskId);
+      delete failed[taskId];
+    }
+  }
+  return advance({ ...queue2, waiting, completed, failed });
+}
+function complete(queue2, taskId) {
+  if (!queue2.running.includes(taskId)) return queue2;
+  return advance({
+    ...queue2,
+    running: queue2.running.filter((id) => id !== taskId),
+    // [FIX] completed 只增不减，长时间批量生产后每次调度都要克隆并序列化上千个 key，
+    // session 快照也会持续膨胀。这里只保留最近 COMPLETED_HISTORY_LIMIT 条。
+    completed: [...queue2.completed, taskId].slice(-COMPLETED_HISTORY_LIMIT)
+  });
+}
+function fail(queue2, taskId, reason) {
+  if (!queue2.running.includes(taskId)) return queue2;
+  return advance({
+    ...queue2,
+    running: queue2.running.filter((id) => id !== taskId),
+    failed: { ...queue2.failed, [taskId]: reason }
+  });
+}
+function cancelTask(queue2, taskId) {
+  if (!queue2.waiting.includes(taskId) && !queue2.running.includes(taskId)) return queue2;
+  return advance({
+    ...queue2,
+    waiting: queue2.waiting.filter((id) => id !== taskId),
+    running: queue2.running.filter((id) => id !== taskId)
+  });
+}
+
 var tabRegistry = new TabRegistry(chrome.tabs, new TaskTabGrouper(chrome.tabs, chrome.tabGroups), (taskId) => queue.running.includes(taskId));
 
 
@@ -8515,83 +8626,6 @@ async function getActiveTaskMonitorForTab(tabId) {
   }
   return void 0;
 }
-const RESULT_RECOVERY_REASONS = new Set(["image_download_failed", "result_delivery_pending", "result_capture_failed", "submission_unconfirmed"]);
-const AUTO_RECOVERABLE_FAIL_REASONS = new Set([
-  "conversation_unavailable",
-  "selector_missing",
-  "composer_not_ready",
-  "work_mode_unverified",
-  "network_error",
-  "page_not_ready",
-  "timeout",
-  "tab_closed"
-]);
-const MANUAL_FAIL_REASONS = new Set([
-  "login_required",
-  "verification_required",
-  "content_policy",
-  "policy_blocked",
-  "safety_policy",
-  "safety_violation",
-  "manual_action_required",
-  "usage_limited",
-  "submission_unconfirmed"
-]);
-const RECOVERABLE_FAIL_REASONS = AUTO_RECOVERABLE_FAIL_REASONS;
-function deriveTaskErrorReason(error, fallbackReason = "unknown_error") {
-  if (typeof error === "string" && error) return error;
-  if (error && typeof error.reason === "string" && error.reason) return error.reason;
-  const clsPolicy = globalThis.__jsbFailureClassifierPolicy;
-  if (clsPolicy?.normalizeReason) {
-    const normalized = clsPolicy.normalizeReason("", error);
-    if (normalized && normalized !== "unknown_error") return normalized;
-  }
-  const text = String(error?.message || error || "").toLowerCase();
-  if (/login|sign\s*in|登录|登入/.test(text)) return "login_required";
-  if (/captcha|verification|content policy|safety policy|policy blocked/.test(text)) return "manual_action_required";
-  if (/fetch|network|connection|offline|disconnected|service unavailable/.test(text)) return "network_error";
-  if (/not ready|loading|page unavailable|page not ready/.test(text)) return "page_not_ready";
-  if (/selector|composer|input box|send button/.test(text)) return "selector_missing";
-  return fallbackReason;
-}
-function classifyTaskError(reason, error) {
-  const clsPolicy = globalThis.__jsbFailureClassifierPolicy;
-  if (clsPolicy?.classifyFailure) {
-    return clsPolicy.classifyFailure(reason, error).legacyClass;
-  }
-  const normalized = String(reason || error?.reason || "").toLowerCase().trim();
-  const text = `${normalized} ${String(error?.message || "").toLowerCase()}`;
-  if (MANUAL_FAIL_REASONS.has(normalized) || /usage_limited|rate.?limit|login_required|verification_required|captcha|content.?policy|safety.?policy|policy.?blocked|policy.?violation/.test(text)) return "manual";
-  if (AUTO_RECOVERABLE_FAIL_REASONS.has(normalized) || /selector_missing|composer_not_ready|network_error|page_not_ready|conversation_unavailable|tab_closed|timeout/.test(text)) return "recoverable";
-  return "permanent";
-}
-let taskMetricsLogCache = null;
-async function ensureTaskMetricsLoaded() {
-  if (Array.isArray(taskMetricsLogCache)) return taskMetricsLogCache;
-  try {
-    const stored = await chrome.storage.local.get(taskMetricsPolicy?.STORAGE_KEY || "jsbTaskMetricsLog");
-    const list = stored?.[taskMetricsPolicy?.STORAGE_KEY || "jsbTaskMetricsLog"];
-    taskMetricsLogCache = Array.isArray(list) ? list : [];
-  } catch {
-    taskMetricsLogCache = [];
-  }
-  return taskMetricsLogCache;
-}
-function recordTaskMetric(entry) {
-  if (!taskMetricsPolicy?.appendMetricEntry) return;
-  const current = Array.isArray(taskMetricsLogCache) ? taskMetricsLogCache : [];
-  taskMetricsLogCache = taskMetricsPolicy.appendMetricEntry(current, entry);
-  void chrome.storage.local.set({ [taskMetricsPolicy.STORAGE_KEY]: taskMetricsLogCache }).catch(() => {});
-}
-function countPendingRetries() {
-  let count = 0;
-  for (const state of retryStates.values()) {
-    if (state?.pending === true) count += 1;
-  }
-  return count;
-}
-/** 任务派发时间戳，供队列看门狗判断是否已超出总时限。 */
-const runningStartedAt = new Map();
 
 function taskRetryAlarmName(key) {
   return queuePolicy.buildRetryAlarmName(key);
@@ -9343,8 +9377,8 @@ async function executeTask(projectId, taskId, runId, agentTestRun = false) {
       const scope = pendingScopes.get(key);
       queue = fail(queue, key, reason);
       if (classification === "recoverable") autoRetryScheduled = await scheduleAutomaticRetry(key, scope, reason, detail);
-      if (typeof recoverableTransfers!=="undefined" && scope?.snapshot && message.type==="TASK_ERROR"
-        && RESULT_RECOVERY_REASONS.has(message.reason)) {
+      if (typeof recoverableTransfers !== "undefined" && scope?.snapshot
+        && RESULT_RECOVERY_REASONS.has(reason)) {
         if (recoverableTransfers.size>=64) recoverableTransfers.delete(recoverableTransfers.keys().next().value);
         recoverableTransfers.set(key,{scope,until:Date.now()+86400000});
         transferProgress(scope,"waiting",0,0);
@@ -9766,7 +9800,6 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
     });
     return rejectResult("temporary-progress", "TEMPORARY_PROGRESS_TEXT");
   }
-  let newlyPersisted = false;
   let sequentialEvent = null;
   let autoRetryScheduled = false;
   const handled = await updateScheduler(async () => {
@@ -9832,7 +9865,6 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
         }
         throw error;
       }
-      newlyPersisted = true;
     }
     if (queue.running.includes(key)) {
       const scope = pendingScopes.get(key) ?? parseTaskScopeKey(key);
@@ -9915,6 +9947,34 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
   // Hibernation and notifications happen only after the sender receives its ACK.
   return true;
 }
+
+async function cancelTaskKeyInScheduler(key) {
+  const wasActive = queue.waiting.includes(key) || queue.running.includes(key) || pendingScopes.has(key) || retryStates.has(key);
+  if (!wasActive) return { wasActive: false, cancelledScope: null, variantMeta: null, sequentialEvent: null };
+  const cancelledScope = pendingScopes.get(key) ?? parseTaskScopeKey(key);
+  if(cancelledScope?.runId)void globalThis.__hjSpool?.cleanup(r=>r.projectId===cancelledScope.projectId && r.taskId===cancelledScope.taskId && r.runId===cancelledScope.runId).catch(()=>{});
+  const variantMeta = aspectVariantTasks.get(key) ?? null;
+  let sequentialEvent = null;
+  const batch = sequentialBatchForTaskKey(key);
+  if (batch) {
+    const stopped = { ...batch, status: "cancelled", updatedAt: Date.now(), lastFailureReason: "用户取消了当前任务" };
+    sequentialBatches.set(stopped.batchId, stopped);
+    sequentialEvent = { batch: stopped, progress: sequentialBatchPolicy.progress(stopped) };
+  }
+  clearTaskTimeoutAlarm(key);
+  clearTaskRetryAlarm(key);
+  retryStates.delete(key);
+  const scope = cancelledScope ?? {};
+  await tabRegistry.cancelGeneration(key, { projectId: scope.projectId, taskId: scope.taskId });
+  queue = cancelTask(queue, key);
+  pendingScopes.delete(key);
+  aspectVariantTasks.delete(key);
+  await removeActiveScope(key);
+  await tabRegistry.close(key);
+  return { wasActive: true, cancelledScope, variantMeta, sequentialEvent };
+}
+
+// background-src/background/imageFetchAndVariants.js
 function isAllowedGeneratedImageUrl(url, providerId) {
   const provider = providerId || providerIdForUrl(url);
   if (provider) return globalThis.__jsbAiProviderPolicy?.isAllowedGeneratedImageUrl(url, provider) === true;
@@ -10034,7 +10094,6 @@ async function deliverAspectVariantResult(projectId, meta, images) {
   await notifyAspectVariant(projectId, meta, `变体 ${meta.ratio} 已完成${suffix}`);
 }
 async function relayAdapterProbe(kind, provider) {
-  const root = CHATOPENS_MIRROR_ROOTS[provider] ?? defaultMirrorRoot();
   const patterns = mirrorSearchPattern();
   const tabs = (await chrome.tabs.query({})).filter((tab) => tab.url && patterns.some((pat) => tabMatchesPattern(tab.url, pat)));
   for (const tab of tabs) {
@@ -10058,9 +10117,11 @@ function tabMatchesPattern(url, pattern) {
   }
 }
 
+// background-src/background/promptEnhancerBridge.js
 let promptEnhancerInFlight = false;
 let activePromptEnhancerRequest = null;
 let activePromptEnhancerTabId = null;
+
 const PROMPT_ENHANCER_BUILD = "1.8.0";
 const PROMPT_ENHANCER_SESSION_KEY = "jsbPromptEnhancerActive";
 
@@ -10304,32 +10365,7 @@ async function handlePromptEnhancementPageResult(message, senderTab) {
   return true;
 }
 
-async function cancelTaskKeyInScheduler(key) {
-  const wasActive = queue.waiting.includes(key) || queue.running.includes(key) || pendingScopes.has(key) || retryStates.has(key);
-  if (!wasActive) return { wasActive: false, cancelledScope: null, variantMeta: null, sequentialEvent: null };
-  const cancelledScope = pendingScopes.get(key) ?? parseTaskScopeKey(key);
-  if(cancelledScope?.runId)void globalThis.__hjSpool?.cleanup(r=>r.projectId===cancelledScope.projectId && r.taskId===cancelledScope.taskId && r.runId===cancelledScope.runId).catch(()=>{});
-  const variantMeta = aspectVariantTasks.get(key) ?? null;
-  let sequentialEvent = null;
-  const batch = sequentialBatchForTaskKey(key);
-  if (batch) {
-    const stopped = { ...batch, status: "cancelled", updatedAt: Date.now(), lastFailureReason: "用户取消了当前任务" };
-    sequentialBatches.set(stopped.batchId, stopped);
-    sequentialEvent = { batch: stopped, progress: sequentialBatchPolicy.progress(stopped) };
-  }
-  clearTaskTimeoutAlarm(key);
-  clearTaskRetryAlarm(key);
-  retryStates.delete(key);
-  const scope = cancelledScope ?? {};
-  await tabRegistry.cancelGeneration(key, { projectId: scope.projectId, taskId: scope.taskId });
-  queue = cancelTask(queue, key);
-  pendingScopes.delete(key);
-  aspectVariantTasks.delete(key);
-  await removeActiveScope(key);
-  await tabRegistry.close(key);
-  return { wasActive: true, cancelledScope, variantMeta, sequentialEvent };
-}
-
+// background-src/background/workbenchRpcAndRouter.js
 function isTrustedSliceBatchSender(sender) {
   if (sender?.id && sender.id !== chrome.runtime.id) return false;
   if (sender?.tab) return false;
@@ -10934,8 +10970,8 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
       await updateScheduler(async () => {
         const result = queuePolicy.removeFailedTask(queue, retryStates, raw.taskKey);
         if (result.removed && retryStates.has(raw.taskKey)) clearTaskRetryAlarm(raw.taskKey);
-        queue = result.queue;
-        retryStates = result.retryStates;
+        setQueue(result.queue);
+        setRetryStates(result.retryStates);
         return result.removed;
       }).then((removed) => sendResponse({ accepted: true, removed }), (error) => sendResponse({
         accepted: false,
@@ -10950,8 +10986,8 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
       const removableKeys = queuePolicy.removableFailedTaskKeys(queue, retryStates);
       const result = queuePolicy.clearFailedTasks(queue, retryStates);
       for (const key of removableKeys) clearTaskRetryAlarm(key);
-      queue = result.queue;
-      retryStates = result.retryStates;
+      setQueue(result.queue);
+      setRetryStates(result.retryStates);
       return result.removed;
     }).then(
       (removed) => sendResponse({ accepted: true, removed }),
@@ -11012,7 +11048,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
   if (raw && raw.type === "SET_QUEUE_PAUSED") {
     const paused = raw.paused === true;
     void chrome.storage.session.set({ manualQueuePaused: paused }).then(async () => {
-      QUEUE_PAUSED = paused;
+      setQueuePaused(paused);
       if (!paused) await updateScheduler(async () => void 0);
       await broadcast({ type: "QUEUE_CHANGED", snapshot: queueSnapshotForDeck() });
       sendResponse({ accepted: true, paused });
@@ -11026,10 +11062,10 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
       return false;
     }
     void chrome.storage.local.set({ maxConcurrency: normalized }).then(async () => {
-      MAX_CONCURRENCY = normalized;
+      setMaxConcurrency(normalized);
       // v1.8.6.1：设置并发必须同时抬升有效并发。原实现只改 MAX_CONCURRENCY，
       // 而 advance() 用的是 EFFECTIVE_CONCURRENCY，于是「设置成功但实际仍串行」。
-      EFFECTIVE_CONCURRENCY = resolveEffectiveConcurrency({ configured: normalized, cooling: false });
+      setEffectiveConcurrency(resolveEffectiveConcurrency({ configured: normalized, cooling: false }));
       // 先派发再回执：让调用方看到的快照与新的并发宽度一致。
       await updateScheduler(async () => void 0);
       sendResponse({
@@ -11088,7 +11124,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
           });
           retryKeys.push(key);
         }
-        queue = enqueue(queue, retryKeys);
+        setQueue(enqueue(queue, retryKeys));
         retried = retryKeys.length;
       });
       const resultRecovery = resultRecoveryKeys.length
@@ -11127,7 +11163,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
           await removeActiveScope(key);
           await tabRegistry.close(key);
         }
-        queue = { ...emptyQueue(), completed: queue.completed, failed: queue.failed };
+        setQueue({ ...emptyQueue(), completed: queue.completed, failed: queue.failed });
       });
       return keys.length;
     })().then(
@@ -11179,7 +11215,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
           pendingScopes.set(key, { projectId: raw.projectId, taskId: variantTaskId });
           created.push({ taskId: variantTaskId, ratio });
         }
-        queue = enqueue(queue, created.map((item) => createTaskScopeKey(raw.projectId, item.taskId)));
+        setQueue(enqueue(queue, created.map((item) => createTaskScopeKey(raw.projectId, item.taskId))));
       });
       jsbDiagWrite("bg", "比例变体已入队", { projectId: raw.projectId, parentTaskId: raw.taskId, ratios, transparentBackground });
       return { accepted: true, count: created.length };
@@ -11249,7 +11285,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
         const currentTaskId = sequentialBatchPolicy.currentTaskId(batch);
         const key = currentTaskId ? createTaskScopeKey(batch.projectId, currentTaskId) : "";
         if (key && queue.waiting.includes(key)) {
-          queue = cancelTask(queue, key);
+          setQueue(cancelTask(queue, key));
           pendingScopes.delete(key);
           clearTaskTimeoutAlarm(key);
           clearTaskRetryAlarm(key);
@@ -11639,7 +11675,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
             status: "queued",
             detail: "已加入任务队列，等待派发"
           });
-          queue = enqueue(queue, [key]);
+          setQueue(enqueue(queue, [key]));
         } catch (error) {
           if (runId) acceptedRunTokens.delete(runId);
           if (previousScope === undefined) pendingScopes.delete(key);
@@ -11823,6 +11859,7 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
   return false;
 }
 
+// background-src/background/lifecycleWatchdog.js
 chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
   if (raw?.type === "WORKBENCH_PORTABLE_TRANSFER_BEGIN") {
     return handleCanvasBackgroundMessage(raw, sender, sendResponse);
@@ -11913,7 +11950,7 @@ async function runQueueWatchdog() {
     // 避免它们堵在队首影响后续任务的显示与统计。
     const orphanWaiting = queue.waiting.filter((key) => !pendingScopes.has(key));
     if (orphanWaiting.length) {
-      queue = { ...queue, waiting: queue.waiting.filter((key) => pendingScopes.has(key)) };
+      setQueue({ ...queue, waiting: queue.waiting.filter((key) => pendingScopes.has(key)) });
       jsbDiagWrite("bg", "巡检清理无上下文的排队项", { count: orphanWaiting.length });
     }
     return { invalidKeys, timeoutKeys, orphanCount: orphanWaiting.length };

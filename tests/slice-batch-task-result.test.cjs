@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const background = fs.readFileSync(path.join(__dirname, "..", "renderer", "canvas", "background.js"), "utf8");
 const start = background.indexOf("async function applyTaskMessage(");
-const end = background.indexOf("\n\n// src/shared/protocol.ts", start);
+const end = background.indexOf("\n\n// background-src/shared/protocol.js", start);
 assert.ok(start >= 0 && end > start, "background must contain the persisted task message handler");
 const applyTaskMessageSource = background.slice(start, end);
 

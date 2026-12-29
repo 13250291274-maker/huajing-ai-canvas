@@ -44,6 +44,7 @@ function createRetryHarness(reason) {
   const context = {
     raw: { type: "RETRY_TASKS", taskKeys: [taskKey] },
     queue,
+    setQueue(next) { context.queue = next; },
     schedulerReady: Promise.resolve(),
     RESULT_RECOVERY_REASONS: new Set(["image_download_failed", "result_delivery_pending", "result_capture_failed"]),
     parseTaskScopeKey: (key) => key === taskKey ? { projectId: "project-1", taskId: "task-1" } : null,
