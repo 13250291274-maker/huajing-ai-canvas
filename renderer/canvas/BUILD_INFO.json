@@ -1,5 +1,5 @@
 {
-  "version": "3.13.0",
+  "version": "4.0.0-beta.1",
   "minimumChromeVersion": "102",
   "files": [
     "BUILD_INFO.json",

@@ -45,6 +45,12 @@ import {
 } from "../shared/chatopensMirror.js";
 import { ConversationUnavailableError, TabRegistry } from "./tabRegistry.js";
 import { sendReadyChatOpensTask, sendWithCurrentChatOpensAdapter } from "./chatOpensBridge.js";
+import { createDefaultWebProviders } from "../providers/webProviders.js";
+import {
+  createProviderHealthTracker,
+  createProviderRegistry,
+  createProviderRouter
+} from "../providers/providerRouter.js";
 import {
   RECOVERABLE_FAIL_REASONS,
   RESULT_RECOVERY_REASONS,
@@ -59,6 +65,16 @@ import { notifyAspectVariant } from "./imageFetchAndVariants.js";
 import { reconcileLongTaskKeepAlive } from "./lifecycleWatchdog.js";
 
 void collectCompatibilityInfo;
+
+const webProviderRegistry = createProviderRegistry(createDefaultWebProviders({
+  chatopens: { preferredMirrorRoot },
+  chatopensWork: { preferredMirrorRoot }
+}));
+const providerHealthTracker = createProviderHealthTracker();
+const providerRouter = createProviderRouter({
+  registry: webProviderRegistry,
+  healthTracker: providerHealthTracker
+});
 
 function setQueue(nextQueue) {
   queue = nextQueue;
@@ -1974,6 +1990,13 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
       if (message.type === "TASK_ERROR" && scope?.agentTest !== true && classifyTaskError(message.reason, message) === "recoverable") {
         autoRetryScheduled = await scheduleAutomaticRetry(key, scope, message.reason, message.detail);
       }
+      const execProviderId = typeof providerIdForUrl === "function"
+        ? (providerIdForUrl(conversationUrl || senderTab?.url) || "")
+        : "";
+      if (typeof providerHealthTracker !== "undefined" && execProviderId) {
+        if (message.type === "TASK_RESULT") providerHealthTracker.recordSuccess(execProviderId, durationMs);
+        else providerHealthTracker.recordFailure(execProviderId, message.reason, message);
+      }
       if (!autoRetryScheduled && typeof recordTaskMetric === "function") {
         const clsInfo = message.type === "TASK_ERROR"
           ? globalThis.__jsbFailureClassifierPolicy?.classifyFailure?.(message.reason, message)
@@ -2117,6 +2140,8 @@ export {
   pendingScopes,
   persistAndBroadcast,
   projectWrites,
+  providerHealthTracker,
+  providerRouter,
   queue,
   queueSnapshotForDeck,
   recoverableTransfers,
@@ -2149,5 +2174,6 @@ export {
   transferSource,
   updateScheduler,
   waitForTabComplete,
-  waitForTabReady
+  waitForTabReady,
+  webProviderRegistry
 };

@@ -597,6 +597,8 @@ export function installWorkbench(windowObject = globalThis) {
         backupGateError: gate?.locked && !transfer ? (gate.error || "转移日志尚未核实，画布写入保持暂停。") : "" });
       const updaterStatus = await windowObject.jsbDesktop?.getUpdaterStatus?.().catch(() => null);
       if (updaterStatus) shell?.setStudioData({ updaterStatus });
+      const healthResp = await sendMessage({ type: "GET_PROVIDER_HEALTH" }).catch(() => null);
+      if (Array.isArray(healthResp?.providers)) shell?.setStudioData({ providerHealth: healthResp.providers });
       return transfer;
     } catch (error) {
       coreWriteGate?.failClosed?.(error);
@@ -1221,6 +1223,21 @@ export function installWorkbench(windowObject = globalThis) {
         return installed;
       } catch (error) {
         const msg = error instanceof Error ? error.message : "自动更新操作失败。";
+        shell?.setStatus(msg);
+        return { status: "rejected", error: msg };
+      }
+    }
+    if (action === "refresh-provider-health" || action === "reset-provider-health") {
+      try {
+        const type = action === "reset-provider-health" ? "RESET_PROVIDER_HEALTH" : "GET_PROVIDER_HEALTH";
+        const resp = await sendMessage({ type, ...(payload?.providerId ? { providerId: payload.providerId } : {}) });
+        if (Array.isArray(resp?.providers)) {
+          shell?.setStudioData({ providerHealth: resp.providers });
+          shell?.setStatus(action === "reset-provider-health" ? "已重置生图通道冷却状态。" : "已刷新网页生图通道健康度。");
+        }
+        return resp;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "读取通道健康度失败。";
         shell?.setStatus(msg);
         return { status: "rejected", error: msg };
       }

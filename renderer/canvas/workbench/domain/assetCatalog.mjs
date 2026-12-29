@@ -54,6 +54,15 @@ export function buildProjectResultIndex({ projects = [], batches = [], tagsByPro
       if (!node || !["result", "text_result"].includes(node.kind) || typeof node.id !== "string" || !node.id) continue;
       const task = typeof node.taskId === "string" ? tasks.get(node.taskId) : undefined;
       const batchIds = [...(byTask.get(node.taskId) || [])];
+      const providerId = typeof node.providerId === "string" && node.providerId.trim()
+        ? node.providerId.trim()
+        : (typeof task?.lastProviderId === "string" && task.lastProviderId.trim() ? task.lastProviderId.trim() : "");
+      const providerVariant = typeof node.providerVariant === "string" && node.providerVariant.trim()
+        ? node.providerVariant.trim()
+        : (typeof task?.lastProviderVariant === "string" && task.lastProviderVariant.trim() ? task.lastProviderVariant.trim() : "");
+      const executionDurationMs = Number.isFinite(Number(node.executionDurationMs)) && Number(node.executionDurationMs) > 0
+        ? Math.round(Number(node.executionDurationMs))
+        : (Number.isFinite(Number(task?.lastDurationMs)) && Number(task?.lastDurationMs) > 0 ? Math.round(Number(task.lastDurationMs)) : null);
       entries.push({
         id: JSON.stringify([project.id, node.id]),
         origin: "project-result",
@@ -61,6 +70,9 @@ export function buildProjectResultIndex({ projects = [], batches = [], tagsByPro
         projectId: project.id,
         projectName: String(project.name || "未命名画布"),
         ...(typeof node.title === "string" && node.title.trim() ? { title: node.title.trim() } : {}),
+        ...(providerId ? { providerId } : {}),
+        ...(providerVariant ? { providerVariant } : {}),
+        ...(executionDurationMs ? { executionDurationMs } : {}),
         resultId: node.id,
         nodeId: node.id,
         taskId: typeof node.taskId === "string" ? node.taskId : null,
@@ -100,7 +112,7 @@ function foldText(value) {
 function searchFields(entry) {
   const fields = [
     entry.title, entry.name, entry.projectName, entry.projectId, entry.resultId, entry.assetId,
-    entry.taskId, entry.parameters?.prompt, entry.prompt, ...(entry.tags || []), ...(entry.batchIds || [])
+    entry.taskId, entry.providerId, entry.providerVariant, entry.parameters?.prompt, entry.prompt, ...(entry.tags || []), ...(entry.batchIds || [])
   ];
   if (Array.isArray(entry.sourceRefs)) {
     for (const ref of entry.sourceRefs) fields.push(ref?.parameters?.prompt, ref?.projectId, ref?.nodeId, ref?.taskId);
@@ -128,6 +140,7 @@ function assetMatcher(filters, batches) {
     }
     if (filters.batchId && !(entry.batchIds || []).includes(filters.batchId)) return false;
     if (filters.type && entry.type !== filters.type) return false;
+    if (filters.providerId && entry.providerId !== filters.providerId) return false;
     if (filters.aspectRatio && entry.aspectRatio !== filters.aspectRatio && !(entry.aspectRatios || []).includes(filters.aspectRatio)) return false;
     if (dateFrom !== null || dateTo !== null) {
       const date = timestamp(entry.date);

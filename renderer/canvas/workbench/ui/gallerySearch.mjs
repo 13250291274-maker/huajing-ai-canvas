@@ -51,6 +51,21 @@ export function createGallerySearch({ document, query, batchSelect, onSearch, re
     ratio.append(option);
   }
   ratio.value = query.aspectRatio || "";
+  const provider = make("select", "", "wb-input");
+  provider.setAttribute("aria-label", "生图通道");
+  provider.setAttribute("data-gallery-search", "provider");
+  for (const [value, label] of [
+    ["", "全部通道"],
+    ["chatopens", "ChatOpens"],
+    ["chatopensWork", "ChatOpens 工作版"],
+    ["gemini", "Gemini 网页"],
+    ["chatgpt", "ChatGPT 网页"]
+  ]) {
+    const option = make("option", label);
+    option.value = value;
+    provider.append(option);
+  }
+  provider.value = query.providerId || "";
   const start = input("date", "from", "起始日期", localDay(query.dateFrom));
   const end = input("date", "to", "结束日期", localDay(query.dateTo));
   const dates = make("details", "", "hj-gallery__dates");
@@ -72,7 +87,7 @@ export function createGallerySearch({ document, query, batchSelect, onSearch, re
     filter !== "results" && `收藏 ${favoriteCount} 项`
   ].filter(Boolean).join(" · ");
   // A typed keyword or date may not yet describe the records on screen.
-  const values = () => JSON.stringify([search.value.trim(), batchSelect.value, ratio.value, start.value, end.value]);
+  const values = () => JSON.stringify([search.value.trim(), batchSelect.value, ratio.value, provider.value, start.value, end.value]);
   const applied = values();
   const markDirty = () => form.setAttribute("data-unapplied", String(values() !== applied));
   form.addEventListener("input", markDirty);
@@ -81,13 +96,14 @@ export function createGallerySearch({ document, query, batchSelect, onSearch, re
   async function apply(clear = false) {
     if (pending) return;
     pending = true;
-    const controls = [search, batchSelect, ratio, start, end, submit, reset];
+    const controls = [search, batchSelect, ratio, provider, start, end, submit, reset];
     try {
       const next = {};
       if (!clear) {
         if (search.value.trim()) next.searchText = search.value.trim();
         if (batchSelect.value !== "all") next.batchTag = batchSelect.value;
         if (ratio.value) next.aspectRatio = ratio.value;
+        if (provider.value) next.providerId = provider.value;
         Object.assign(next, dayRange(start.value, end.value));
       }
       controls.forEach(control => { control.disabled = true; });
@@ -106,7 +122,8 @@ export function createGallerySearch({ document, query, batchSelect, onSearch, re
   });
   batchSelect.addEventListener("change", () => apply());
   ratio.addEventListener("change", () => apply());
+  provider.addEventListener("change", () => apply());
   reset.addEventListener("click", () => apply(true));
-  form.append(search, batchSelect, ratio, dates, submit, reset, status);
+  form.append(search, batchSelect, ratio, provider, dates, submit, reset, status);
   return form;
 }

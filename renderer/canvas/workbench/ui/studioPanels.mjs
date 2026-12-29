@@ -1066,6 +1066,35 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
     diagCard.append(diagActions);
     section.append(diagCard);
 
+    // P3 / v4.0.0-beta.1: 网页生图通道健康度卡片（纯网页通道，不接入付费 API）
+    const providerCard = createElement(document, "section", "wb-studio-card");
+    providerCard.setAttribute("aria-label", "网页生图通道健康度");
+    providerCard.append(createElement(document, "h3", "wb-studio-card__title", "网页生图通道健康度（主备降级路由）"));
+    providerCard.append(createElement(document, "p", "wb-content__copy",
+      "统一监控 ChatOpens / ChatOpens 工作版 / Gemini 网页 / ChatGPT 网页四条通道的成功率、平均耗时与冷却状态；配方配置备用通道后，单通道限流或页面异常将自动切换。"));
+    const providerList = Array.isArray(data.providerHealth) ? data.providerHealth : [];
+    if (providerList.length) {
+      const listEl = createElement(document, "ul", "wb-list");
+      providerList.forEach((item) => {
+        const statusLabel = item.status === "cooling"
+          ? "冷却中"
+          : (item.status === "degraded" ? "降级预警" : "健康");
+        const avgText = item.avgDurationMs ? ` · 均耗时 ${(item.avgDurationMs / 1000).toFixed(1)}s` : "";
+        const errText = item.lastErrorReason ? ` · 最近异常：${item.lastErrorReason}` : "";
+        listEl.append(createElement(document, "li", "wb-list__item",
+          `${item.label || item.id}：${statusLabel}（成功 ${item.totalSuccess || 0} / 失败 ${item.totalFailure || 0}${avgText}${errText}）`));
+      });
+      providerCard.append(listEl);
+    }
+    const providerActions = createElement(document, "div", "wb-studio-actions");
+    const refreshHealthBtn = createButton(document, "refresh-provider-health", "刷新通道状态", "wb-button wb-button--quiet");
+    refreshHealthBtn.addEventListener("click", () => send("refresh-provider-health", {}));
+    const resetHealthBtn = createButton(document, "reset-provider-health", "解除全部通道冷却", "wb-button wb-button--quiet");
+    resetHealthBtn.addEventListener("click", () => send("reset-provider-health", {}));
+    providerActions.append(refreshHealthBtn, resetHealthBtn);
+    providerCard.append(providerActions);
+    section.append(providerCard);
+
     container.append(section);
   }
 

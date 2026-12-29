@@ -11,6 +11,23 @@
 
 ---
 
+## [4.0.0-beta.1] - 2026-12-29
+
+> **4.0 升级路线 P3｜网页生图 Provider 抽象、主备降级路由与画廊谱系（纯网页通道，不接入付费 API）**
+
+### Added
+- 新增 `background-src/providers/` 统一网页生图抽象层（`providerInterface.js`、`webProviders.js`、`providerRouter.js`），将 ChatOpens / ChatOpens 工作版 / Gemini 网页 / ChatGPT 网页统一封装为 `WebImageProvider`，含幂等键防重入、通道健康度冷却与主备降级路由器。
+- 新增后台消息 `GET_PROVIDER_HEALTH` / `RESET_PROVIDER_HEALTH` 与工作台「网页生图通道健康度」卡片。
+- 配方 `generation` 新增可选 `providerId` 与 `fallbackProviders` 字段（仅允许四条网页通道，兼容历史配方）。
+- 结果入库与画廊索引新增 `providerId` / `providerVariant` / `executionDurationMs` 谱系字段，画廊搜索栏新增按通道筛选下拉框。
+- 新增全链路单元测试 `tests/web-provider-router.test.cjs`。
+
+### Changed
+- `src/platform/installDataPaths.js` 的 `isPreviewRelease` 补充识别 `-beta` 预发布后缀，保障 beta 版与正式版数据隔离。
+- 同步版本号至 `4.0.0-beta.1`。
+
+---
+
 ## [3.13.0] - 2026-12-29
 
 > **4.0 升级路线 P2｜交付与运维（自动更新、本地诊断包、崩溃本地落盘与安装包瘦身）**

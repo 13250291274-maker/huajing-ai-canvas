@@ -71,12 +71,24 @@ async function applyTaskMessage(project, message, saveAsset) {
     }));
   }
   let graph = project.graph;
+  const resolvedProviderId = typeof message.providerId === "string" && message.providerId
+    ? message.providerId
+    : (providerIdForUrl(message.conversationUrl) || existingTask?.lastProviderId || "");
+  const resolvedProviderVariant = typeof message.providerVariant === "string" && message.providerVariant
+    ? message.providerVariant
+    : (existingTask?.lastProviderVariant || "");
+  const resolvedDurationMs = Number.isFinite(Number(message.executionDurationMs)) && Number(message.executionDurationMs) > 0
+    ? Math.round(Number(message.executionDurationMs))
+    : null;
   for (const [resultIndex,image] of message.images.entries()) {
     const assetId = await saveAsset(globalThis.__hjSpool?.blobFor(image) || decodeBase64(image.base64, image.mimeType));
     graph = appendResult(graph, message.taskId, assetId);
     graph = { ...graph, nodes: graph.nodes.map((node) => node.kind === "result" && node.taskId === message.taskId && node.assetId === assetId
       ? { ...node, runId: message.runId ?? existingTask?.lastRunId, deliveryId: message.deliveryId,
           ...(message.generationSnapshot ? {generationSnapshot:message.generationSnapshot} : {}),
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          ...(resolvedProviderVariant ? { providerVariant: resolvedProviderVariant } : {}),
+          ...(resolvedDurationMs ? { executionDurationMs: resolvedDurationMs } : {}),
           resultIndex, ...(image.sha256?{resultHash:image.sha256}:{}),
           ...(image.sourceKind ? {sourceKind:image.sourceKind} : {}) }
       : node) };
@@ -86,9 +98,14 @@ async function applyTaskMessage(project, message, saveAsset) {
   if (hasResponseText) graph = appendTextResult(graph, message.taskId, responseText, message.runId ?? existingTask?.lastRunId, message.deliveryId);
   // 要图却只回文字：任务算完成（文字已经作为「文字结果」节点挂在任务右侧），
   // 但要把原因写在任务卡上，避免用户以为图漏了。
-  if (hasResponseText && message.generationSnapshot) graph = { ...graph, nodes:graph.nodes.map(node =>
+  if (hasResponseText && (message.generationSnapshot || resolvedProviderId || resolvedProviderVariant)) graph = { ...graph, nodes:graph.nodes.map(node =>
     node.kind==="text_result" && node.taskId===message.taskId && node.deliveryId===message.deliveryId
-      ? {...node,generationSnapshot:message.generationSnapshot} : node) };
+      ? {
+          ...node,
+          ...(message.generationSnapshot ? { generationSnapshot: message.generationSnapshot } : {}),
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          ...(resolvedProviderVariant ? { providerVariant: resolvedProviderVariant } : {})
+        } : node) };
   const wantedImageButGotText = Boolean(message.imageResultExpected) && message.images.length === 0;
   const withResults = { ...project, graph, updatedAt: Date.now() };
   return updateTask(withResults, message.taskId, (task) => ({
@@ -101,6 +118,9 @@ async function applyTaskMessage(project, message, saveAsset) {
         : "\u5DF2\u5B8C\u6210\uFF0C\u4F46\u6CA1\u6709\u751F\u6210\u5185\u5BB9",
     runCount: task.runCount + 1,
     conversationUrl: message.conversationUrl ?? task.conversationUrl,
+    ...(resolvedProviderId ? { lastProviderId: resolvedProviderId } : {}),
+    ...(resolvedProviderVariant ? { lastProviderVariant: resolvedProviderVariant } : {}),
+    ...(resolvedDurationMs ? { lastDurationMs: resolvedDurationMs } : {}),
     lastResponseText: responseText || void 0,
     lastDeliveryId: message.deliveryId
   }));

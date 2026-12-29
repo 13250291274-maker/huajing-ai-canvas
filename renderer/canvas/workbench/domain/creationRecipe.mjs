@@ -3,6 +3,7 @@ import { applyBrandPaletteToPrompt, normalizeBrandPalette } from "./brandPalette
 export const RECIPE_FORMAT = "huajing-creation-recipe";
 export const RECIPE_FORMAT_VERSION = 1;
 export const RECIPE_CATEGORIES = Object.freeze(["食品", "母婴", "包装", "节日大促", "通用"]);
+export const RECIPE_WEB_PROVIDERS = Object.freeze(["chatopens", "chatopensWork", "gemini", "chatgpt"]);
 export const PROMPT_VARIABLE_SLOTS = Object.freeze(["产品名", "卖点", "背景"]);
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -158,6 +159,20 @@ export function validateCreationRecipe(input) {
   const promptTemplate = gen.promptTemplate;
   const outputsPerItem = Number.isSafeInteger(gen.outputsPerItem) && gen.outputsPerItem >= 1 && gen.outputsPerItem <= 8
     ? gen.outputsPerItem : 1;
+  const providerId = typeof gen.providerId === "string" && RECIPE_WEB_PROVIDERS.includes(gen.providerId.trim())
+    ? gen.providerId.trim() : "";
+  const fallbackProviders = [];
+  if (Array.isArray(gen.fallbackProviders)) {
+    const seenProviders = new Set(providerId ? [providerId] : []);
+    for (const candidate of gen.fallbackProviders) {
+      if (typeof candidate !== "string") continue;
+      const trimmed = candidate.trim();
+      if (RECIPE_WEB_PROVIDERS.includes(trimmed) && !seenProviders.has(trimmed)) {
+        seenProviders.add(trimmed);
+        fallbackProviders.push(trimmed);
+      }
+    }
+  }
 
   const ref = isPlainRecord(input.refinement) ? input.refinement : {};
   const refEnabled = Boolean(ref.enabled);
@@ -188,6 +203,8 @@ export function validateCreationRecipe(input) {
     revision,
     generation: Object.freeze({
       model: typeof gen.model === "string" ? gen.model.trim().slice(0, 120) : "",
+      providerId,
+      fallbackProviders: Object.freeze(fallbackProviders),
       promptTemplate,
       negativePrompt: typeof gen.negativePrompt === "string" ? gen.negativePrompt.slice(0, 2000) : "",
       variableMode: typeof gen.variableMode === "string" ? gen.variableMode : "product",

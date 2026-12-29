@@ -18,7 +18,7 @@ const CHROMIUM_CACHE_DIRECTORIES = new Set([
 ]);
 
 function isPreviewRelease(version) {
-  return typeof version === 'string' && /-(?:preview|rc)(?:[.-]|$)/i.test(version);
+  return typeof version === 'string' && /-(?:preview|rc|beta)(?:[.-]|$)/i.test(version);
 }
 
 function resolveDesktopAppName(version, stableName, previewName) {

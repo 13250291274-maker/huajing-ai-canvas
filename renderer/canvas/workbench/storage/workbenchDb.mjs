@@ -254,7 +254,8 @@ function assertProjectIndexSummaries(summaries) {
 function assertProjectResultIndexEntries(projectId, entries) {
   const fields = new Set([
     "id", "origin", "type", "projectId", "projectName", "resultId", "nodeId", "taskId", "runId", "deliveryId",
-    "assetId", "missing", "date", "aspectRatio", "parameters", "batchIds", "tags", "ordinal", "title"
+    "assetId", "missing", "date", "aspectRatio", "parameters", "batchIds", "tags", "ordinal", "title",
+    "providerId", "providerVariant", "executionDurationMs"
   ]);
   if (!Array.isArray(entries) || entries.length > 100000) throw new TypeError("画布结果索引条目无效。");
   const seen = new Set();

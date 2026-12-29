@@ -112,6 +112,7 @@ import {
   pendingScopes,
   persistAndBroadcast,
   projectWrites,
+  providerHealthTracker,
   queue,
   queueSnapshotForDeck,
   recoverableTransfers,
@@ -133,7 +134,8 @@ import {
   taskEventSequencePersisted,
   transferProgress,
   transferSource,
-  updateScheduler
+  updateScheduler,
+  webProviderRegistry
 } from "./taskScheduler.js";
 
 function isTrustedSliceBatchSender(sender) {
@@ -730,6 +732,23 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
       (error) => sendResponse({ accepted: false, entries: [], returnTrace: [], failureEntries: [], error: error instanceof Error ? error.message : String(error) })
     );
     return true;
+  }
+  if (raw && raw.type === "GET_PROVIDER_HEALTH") {
+    sendResponse({
+      accepted: true,
+      providers: providerHealthTracker.getHealthSnapshot(),
+      capabilities: webProviderRegistry.listCapabilities()
+    });
+    return false;
+  }
+  if (raw && raw.type === "RESET_PROVIDER_HEALTH") {
+    const targetId = typeof raw.providerId === "string" && raw.providerId.trim() ? raw.providerId.trim() : null;
+    providerHealthTracker.reset(targetId);
+    sendResponse({
+      accepted: true,
+      providers: providerHealthTracker.getHealthSnapshot()
+    });
+    return false;
   }
   if (raw && raw.type === "REMOVE_FAILED_TASK") {
     if (typeof raw.taskKey !== "string") {

@@ -843,12 +843,24 @@ async function applyTaskMessage(project, message, saveAsset) {
     }));
   }
   let graph = project.graph;
+  const resolvedProviderId = typeof message.providerId === "string" && message.providerId
+    ? message.providerId
+    : (providerIdForUrl(message.conversationUrl) || existingTask?.lastProviderId || "");
+  const resolvedProviderVariant = typeof message.providerVariant === "string" && message.providerVariant
+    ? message.providerVariant
+    : (existingTask?.lastProviderVariant || "");
+  const resolvedDurationMs = Number.isFinite(Number(message.executionDurationMs)) && Number(message.executionDurationMs) > 0
+    ? Math.round(Number(message.executionDurationMs))
+    : null;
   for (const [resultIndex,image] of message.images.entries()) {
     const assetId = await saveAsset(globalThis.__hjSpool?.blobFor(image) || decodeBase64(image.base64, image.mimeType));
     graph = appendResult(graph, message.taskId, assetId);
     graph = { ...graph, nodes: graph.nodes.map((node) => node.kind === "result" && node.taskId === message.taskId && node.assetId === assetId
       ? { ...node, runId: message.runId ?? existingTask?.lastRunId, deliveryId: message.deliveryId,
           ...(message.generationSnapshot ? {generationSnapshot:message.generationSnapshot} : {}),
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          ...(resolvedProviderVariant ? { providerVariant: resolvedProviderVariant } : {}),
+          ...(resolvedDurationMs ? { executionDurationMs: resolvedDurationMs } : {}),
           resultIndex, ...(image.sha256?{resultHash:image.sha256}:{}),
           ...(image.sourceKind ? {sourceKind:image.sourceKind} : {}) }
       : node) };
@@ -858,9 +870,14 @@ async function applyTaskMessage(project, message, saveAsset) {
   if (hasResponseText) graph = appendTextResult(graph, message.taskId, responseText, message.runId ?? existingTask?.lastRunId, message.deliveryId);
   // 要图却只回文字：任务算完成（文字已经作为「文字结果」节点挂在任务右侧），
   // 但要把原因写在任务卡上，避免用户以为图漏了。
-  if (hasResponseText && message.generationSnapshot) graph = { ...graph, nodes:graph.nodes.map(node =>
+  if (hasResponseText && (message.generationSnapshot || resolvedProviderId || resolvedProviderVariant)) graph = { ...graph, nodes:graph.nodes.map(node =>
     node.kind==="text_result" && node.taskId===message.taskId && node.deliveryId===message.deliveryId
-      ? {...node,generationSnapshot:message.generationSnapshot} : node) };
+      ? {
+          ...node,
+          ...(message.generationSnapshot ? { generationSnapshot: message.generationSnapshot } : {}),
+          ...(resolvedProviderId ? { providerId: resolvedProviderId } : {}),
+          ...(resolvedProviderVariant ? { providerVariant: resolvedProviderVariant } : {})
+        } : node) };
   const wantedImageButGotText = Boolean(message.imageResultExpected) && message.images.length === 0;
   const withResults = { ...project, graph, updatedAt: Date.now() };
   return updateTask(withResults, message.taskId, (task) => ({
@@ -873,6 +890,9 @@ async function applyTaskMessage(project, message, saveAsset) {
         : "\u5DF2\u5B8C\u6210\uFF0C\u4F46\u6CA1\u6709\u751F\u6210\u5185\u5BB9",
     runCount: task.runCount + 1,
     conversationUrl: message.conversationUrl ?? task.conversationUrl,
+    ...(resolvedProviderId ? { lastProviderId: resolvedProviderId } : {}),
+    ...(resolvedProviderVariant ? { lastProviderVariant: resolvedProviderVariant } : {}),
+    ...(resolvedDurationMs ? { lastDurationMs: resolvedDurationMs } : {}),
     lastResponseText: responseText || void 0,
     lastDeliveryId: message.deliveryId
   }));
@@ -7880,6 +7900,768 @@ async function sendWithCurrentChatOpensAdapter(tabs, scripting, tabId, message, 
   }
 }
 
+// background-src/providers/providerInterface.js
+/**
+ * 画境 AI 画布 4.0 统一网页生图 Provider 接口定义（P3 / 4.0.0-beta.1）。
+ *
+ * 按 D1 已拍板决策：仅统一封装本地浏览器/网页生图通道，不接入任何第三方付费官方 API 或 API Key。
+ */
+
+const WEB_PROVIDER_IDS = Object.freeze([
+  "chatopens",
+  "chatopensWork",
+  "gemini",
+  "chatgpt"
+]);
+
+const WEB_PROVIDER_LABELS = Object.freeze({
+  chatopens: "ChatOpens",
+  chatopensWork: "ChatOpens 工作版",
+  gemini: "Gemini 网页",
+  chatgpt: "ChatGPT 网页"
+});
+
+const WEB_PROVIDER_VARIANTS = Object.freeze({
+  chatopens: "web-tab",
+  chatopensWork: "chatopens-work",
+  gemini: "gemini-browser",
+  chatgpt: "web-tab"
+});
+
+// 严格禁止自动切换备用通道的失败原因：防止“已提交但未确认”重复生图，或内容违规/参数错误盲目重发。
+const FAILOVER_BLOCKED_REASONS = new Set([
+  "submission_unconfirmed",
+  "image_download_failed",
+  "result_delivery_pending",
+  "result_capture_failed",
+  "content_policy",
+  "policy_blocked",
+  "safety_policy",
+  "safety_violation",
+  "invalid_prompt",
+  "invalid_parameter",
+  "invalid_aspect_ratio",
+  "attachment_invalid",
+  "invalid_scope",
+  "cancelled",
+  "aborted"
+]);
+
+// 确认发生于“生图提交之前”或属于通道级不可用时，允许按降级链切至备用网页通道。
+const FAILOVER_ELIGIBLE_REASONS = new Set([
+  "rate_limited",
+  "too_many_requests",
+  "http_429",
+  "usage_limited",
+  "quota_exhausted",
+  "insufficient_balance",
+  "login_required",
+  "verification_required",
+  "captcha",
+  "manual_action_required",
+  "selector_missing",
+  "composer_not_ready",
+  "network_error",
+  "page_not_ready",
+  "timeout",
+  "tab_closed",
+  "conversation_unavailable",
+  "server_error",
+  "http_5xx"
+]);
+
+// 这些通道级错误发生一次即刻触发该通道冷却，优先把后续任务路由至备用通道。
+const IMMEDIATE_COOLDOWN_REASONS = new Set([
+  "rate_limited",
+  "too_many_requests",
+  "http_429",
+  "usage_limited",
+  "quota_exhausted",
+  "login_required",
+  "verification_required"
+]);
+
+function normalizeWebProviderId(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  return WEB_PROVIDER_IDS.includes(trimmed) ? trimmed : "";
+}
+
+function providerLabelFor(providerId) {
+  return WEB_PROVIDER_LABELS[providerId] || String(providerId || "");
+}
+
+function providerVariantFor(providerId, explicitVariant = "") {
+  if (typeof explicitVariant === "string" && explicitVariant.trim()) return explicitVariant.trim();
+  return WEB_PROVIDER_VARIANTS[providerId] || "web-tab";
+}
+
+function normalizeFallbackChain(primaryProvider, fallbackProviders = []) {
+  const primary = normalizeWebProviderId(primaryProvider);
+  const seen = new Set(primary ? [primary] : []);
+  const fallbacks = [];
+  if (Array.isArray(fallbackProviders)) {
+    for (const candidate of fallbackProviders) {
+      const id = normalizeWebProviderId(candidate);
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        fallbacks.push(id);
+      }
+    }
+  }
+  return {
+    primaryProvider: primary,
+    fallbackProviders: fallbacks,
+    chain: primary ? [primary, ...fallbacks] : [...fallbacks]
+  };
+}
+
+function mapProviderFailure(reason, detailOrError, context = {}) {
+  const policy = globalThis.__jsbFailureClassifierPolicy;
+  const ctx = context && typeof context === "object" ? context : {};
+  let classified;
+  if (policy && typeof policy.classifyFailure === "function") {
+    classified = policy.classifyFailure(reason, detailOrError, ctx);
+  } else {
+    const rawCode = String(reason || detailOrError?.reason || "unknown_error").trim().toLowerCase() || "unknown_error";
+    classified = {
+      reasonCode: rawCode,
+      category: FAILOVER_BLOCKED_REASONS.has(rawCode) ? "manual_pause" : "auto_backoff",
+      isRateLimit: rawCode === "rate_limited" || rawCode === "http_429" || rawCode === "too_many_requests",
+      isResultRecovery: ["image_download_failed", "result_delivery_pending", "result_capture_failed"].includes(rawCode),
+      summary: rawCode,
+      action: ""
+    };
+  }
+
+  const reasonCode = classified.reasonCode || "unknown_error";
+  const isDispatchedGuard = ctx.standardChatOpensDispatched === true || ctx.submittedConfirmed === true;
+  const isFailoverEligible = !isDispatchedGuard
+    && !classified.isResultRecovery
+    && !FAILOVER_BLOCKED_REASONS.has(reasonCode)
+    && FAILOVER_ELIGIBLE_REASONS.has(reasonCode);
+
+  return {
+    ...classified,
+    reasonCode,
+    isFailoverEligible,
+    triggersImmediateCooldown: IMMEDIATE_COOLDOWN_REASONS.has(reasonCode)
+  };
+}
+
+function assertImageProviderContract(provider) {
+  if (!provider || typeof provider !== "object") {
+    throw new TypeError("ImageProvider 必须是对象。");
+  }
+  if (!normalizeWebProviderId(provider.id)) {
+    throw new TypeError(`不支持的网页生图 Provider 标识：${String(provider.id)}`);
+  }
+  if (provider.transport !== "web") {
+    throw new TypeError(`Provider ${provider.id} 必须声明 transport="web"（不接入付费 API）。`);
+  }
+  for (const method of ["capabilities", "resolveTargetUrl", "submit", "poll", "fetchResult", "cancel", "mapFailure"]) {
+    if (typeof provider[method] !== "function") {
+      throw new TypeError(`Provider ${provider.id} 缺少必需方法：${method}`);
+    }
+  }
+  const caps = provider.capabilities();
+  if (!caps || typeof caps !== "object" || caps.requiresApiKey !== false || caps.transport !== "web") {
+    throw new TypeError(`Provider ${provider.id} 的 capabilities 必须声明 transport="web" 且 requiresApiKey=false。`);
+  }
+  return provider;
+}
+
+// background-src/providers/webProviders.js
+/**
+ * 现有四条网页生图通道的统一 WebImageProvider 封装（P3 / 4.0.0-beta.1）。
+ *
+ * 严格保持既有 ChatOpens / ChatOpens 工作版 / Gemini 网页 / ChatGPT 网页的脚本协议不变，
+ * 通过统一 submit / poll / fetchResult / cancel 生命周期与幂等键防重入进行收口。
+ */
+
+
+const COMMON_ASPECT_RATIOS = Object.freeze([
+  "auto", "1:1", "3:4", "4:3", "4:5", "5:4", "2:3", "3:2", "9:16", "16:9", "21:9"
+]);
+
+function createWebImageProvider({
+  id,
+  variant = WEB_PROVIDER_VARIANTS[id] || "web-tab",
+  label = WEB_PROVIDER_LABELS[id] || id,
+  capabilities: rawCaps = {},
+  resolveTargetUrl,
+  dispatchTask,
+  pollTask,
+  fetchTaskResult,
+  cancelTask
+}) {
+  const caps = Object.freeze({
+    transport: "web",
+    requiresLogin: true,
+    requiresApiKey: false,
+    supportsInpaint: false,
+    supportsBrowserBridge: false,
+    maxReferences: 8,
+    aspectRatios: COMMON_ASPECT_RATIOS,
+    ...rawCaps
+  });
+
+  // 按 idempotencyKey 跟踪在途提交，避免连点或重入造成同一通道重复派发。
+  const inflightByIdempotencyKey = new Map();
+
+  const provider = Object.freeze({
+    id,
+    variant,
+    label,
+    transport: "web",
+    capabilities() {
+      return caps;
+    },
+    async resolveTargetUrl(taskContext = {}) {
+      if (typeof resolveTargetUrl === "function") {
+        return resolveTargetUrl(taskContext);
+      }
+      return taskContext.conversationUrl || "";
+    },
+    async submit(taskContext, { idempotencyKey } = {}) {
+      const key = typeof idempotencyKey === "string" && idempotencyKey.trim()
+        ? idempotencyKey.trim()
+        : `${id}:${taskContext?.projectId || ""}:${taskContext?.taskId || ""}:${taskContext?.runId || ""}`;
+
+      if (inflightByIdempotencyKey.has(key)) {
+        return { ...inflightByIdempotencyKey.get(key), deduplicated: true };
+      }
+
+      const startedAt = Date.now();
+      const targetUrl = await provider.resolveTargetUrl(taskContext);
+      let dispatchResult = null;
+      if (typeof dispatchTask === "function") {
+        dispatchResult = await dispatchTask({
+          providerId: id,
+          providerVariant: variant,
+          targetUrl,
+          idempotencyKey: key,
+          taskContext
+        });
+      }
+
+      const handle = {
+        providerId: id,
+        providerVariant: variant,
+        idempotencyKey: key,
+        targetUrl,
+        startedAt,
+        tabId: dispatchResult?.tabId ?? null,
+        submitted: dispatchResult?.submitted !== false,
+        raw: dispatchResult
+      };
+      inflightByIdempotencyKey.set(key, handle);
+      return { ...handle, deduplicated: false };
+    },
+    async poll(handle) {
+      if (typeof pollTask === "function") {
+        return pollTask(handle);
+      }
+      return {
+        providerId: id,
+        status: handle?.submitted ? "running" : "pending",
+        done: false
+      };
+    },
+    async fetchResult(handle) {
+      try {
+        if (typeof fetchTaskResult === "function") {
+          const result = await fetchTaskResult(handle);
+          return {
+            providerId: id,
+            providerVariant: variant,
+            ...result
+          };
+        }
+        return {
+          providerId: id,
+          providerVariant: variant,
+          images: [],
+          responseText: ""
+        };
+      } finally {
+        if (handle?.idempotencyKey) {
+          inflightByIdempotencyKey.delete(handle.idempotencyKey);
+        }
+      }
+    },
+    async cancel(handle) {
+      if (handle?.idempotencyKey) {
+        inflightByIdempotencyKey.delete(handle.idempotencyKey);
+      }
+      if (typeof cancelTask === "function") {
+        return cancelTask(handle);
+      }
+      return { cancelled: true, providerId: id };
+    },
+    mapFailure(reason, error, context = {}) {
+      return mapProviderFailure(reason, error, {
+        ...context,
+        providerId: id
+      });
+    }
+  });
+
+  return assertImageProviderContract(provider);
+}
+
+function createChatOpensWebProvider(hooks = {}) {
+  return createWebImageProvider({
+    id: "chatopens",
+    variant: "web-tab",
+    label: WEB_PROVIDER_LABELS.chatopens,
+    capabilities: {
+      maxReferences: 10,
+      supportsInpaint: true,
+      supportsBrowserBridge: false
+    },
+    resolveTargetUrl: hooks.resolveTargetUrl || (async (ctx) => {
+      if (typeof hooks.preferredMirrorRoot === "function") return hooks.preferredMirrorRoot();
+      return ctx?.conversationUrl || "https://www.chatopens.ai/";
+    }),
+    dispatchTask: hooks.dispatchTask,
+    pollTask: hooks.pollTask,
+    fetchTaskResult: hooks.fetchTaskResult,
+    cancelTask: hooks.cancelTask
+  });
+}
+
+function createChatOpensWorkWebProvider(hooks = {}) {
+  return createWebImageProvider({
+    id: "chatopensWork",
+    variant: "chatopens-work",
+    label: WEB_PROVIDER_LABELS.chatopensWork,
+    capabilities: {
+      maxReferences: 10,
+      supportsInpaint: true,
+      supportsBrowserBridge: false
+    },
+    resolveTargetUrl: hooks.resolveTargetUrl || (async (ctx) => {
+      if (typeof hooks.preferredMirrorRoot === "function") return hooks.preferredMirrorRoot();
+      return ctx?.conversationUrl || "https://www.chatopens.ai/";
+    }),
+    dispatchTask: hooks.dispatchTask,
+    pollTask: hooks.pollTask,
+    fetchTaskResult: hooks.fetchTaskResult,
+    cancelTask: hooks.cancelTask
+  });
+}
+
+function createGeminiWebProvider(hooks = {}) {
+  return createWebImageProvider({
+    id: "gemini",
+    variant: "gemini-browser",
+    label: WEB_PROVIDER_LABELS.gemini,
+    capabilities: {
+      maxReferences: 10,
+      supportsInpaint: false,
+      supportsBrowserBridge: true
+    },
+    resolveTargetUrl: hooks.resolveTargetUrl || (async (ctx) => ctx?.conversationUrl || "https://gemini.google.com/app"),
+    dispatchTask: hooks.dispatchTask,
+    pollTask: hooks.pollTask,
+    fetchTaskResult: hooks.fetchTaskResult,
+    cancelTask: hooks.cancelTask
+  });
+}
+
+function createChatGptWebProvider(hooks = {}) {
+  return createWebImageProvider({
+    id: "chatgpt",
+    variant: "web-tab",
+    label: WEB_PROVIDER_LABELS.chatgpt,
+    capabilities: {
+      maxReferences: 8,
+      supportsInpaint: false,
+      supportsBrowserBridge: false
+    },
+    resolveTargetUrl: hooks.resolveTargetUrl || (async (ctx) => ctx?.conversationUrl || "https://chatgpt.com/"),
+    dispatchTask: hooks.dispatchTask,
+    pollTask: hooks.pollTask,
+    fetchTaskResult: hooks.fetchTaskResult,
+    cancelTask: hooks.cancelTask
+  });
+}
+
+function createDefaultWebProviders(hooksByProvider = {}) {
+  return [
+    createChatOpensWebProvider(hooksByProvider.chatopens),
+    createChatOpensWorkWebProvider(hooksByProvider.chatopensWork),
+    createGeminiWebProvider(hooksByProvider.gemini),
+    createChatGptWebProvider(hooksByProvider.chatgpt)
+  ];
+}
+
+// background-src/providers/providerRouter.js
+/**
+ * 网页生图 Provider 注册表、通道健康度追踪与主备降级路由器（P3 / 4.0.0-beta.1）。
+ */
+
+
+const DEFAULT_FAILURE_THRESHOLD = 2;
+const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
+
+function createProviderRegistry(initialProviders = []) {
+  const map = new Map();
+
+  function register(provider) {
+    assertImageProviderContract(provider);
+    map.set(provider.id, provider);
+    return provider;
+  }
+
+  for (const provider of initialProviders) {
+    register(provider);
+  }
+
+  return Object.freeze({
+    register,
+    get(providerId) {
+      const id = normalizeWebProviderId(providerId);
+      return id ? (map.get(id) || null) : null;
+    },
+    has(providerId) {
+      const id = normalizeWebProviderId(providerId);
+      return Boolean(id && map.has(id));
+    },
+    list() {
+      return [...map.values()];
+    },
+    listCapabilities() {
+      return [...map.values()].map((p) => ({
+        id: p.id,
+        label: p.label,
+        variant: p.variant,
+        transport: p.transport,
+        capabilities: p.capabilities()
+      }));
+    }
+  });
+}
+
+function createProviderHealthTracker({
+  providerIds = WEB_PROVIDER_IDS,
+  failureThreshold = DEFAULT_FAILURE_THRESHOLD,
+  cooldownMs = DEFAULT_COOLDOWN_MS,
+  now = () => Date.now()
+} = {}) {
+  const records = new Map();
+
+  function ensureRecord(providerId) {
+    const id = normalizeWebProviderId(providerId);
+    if (!id) return null;
+    if (!records.has(id)) {
+      records.set(id, {
+        id,
+        label: providerLabelFor(id),
+        variant: providerVariantFor(id),
+        status: "healthy", // healthy | degraded | cooling
+        consecutiveFailures: 0,
+        totalSuccess: 0,
+        totalFailure: 0,
+        cooldownUntil: null,
+        lastErrorReason: null,
+        lastErrorAt: null,
+        lastSuccessAt: null,
+        totalDurationMs: 0,
+        durationSamples: 0
+      });
+    }
+    return records.get(id);
+  }
+
+  for (const id of providerIds) ensureRecord(id);
+
+  function refreshStatus(rec) {
+    if (!rec) return null;
+    const current = now();
+    if (rec.cooldownUntil && current >= rec.cooldownUntil) {
+      rec.cooldownUntil = null;
+      rec.consecutiveFailures = 0;
+      rec.status = "healthy";
+    }
+    return rec;
+  }
+
+  function recordSuccess(providerId, durationMs = 0) {
+    const rec = ensureRecord(providerId);
+    if (!rec) return null;
+    rec.consecutiveFailures = 0;
+    rec.cooldownUntil = null;
+    rec.status = "healthy";
+    rec.totalSuccess += 1;
+    rec.lastSuccessAt = now();
+    const numericDuration = Number(durationMs);
+    if (Number.isFinite(numericDuration) && numericDuration > 0) {
+      rec.totalDurationMs += numericDuration;
+      rec.durationSamples += 1;
+    }
+    return formatRecord(rec);
+  }
+
+  function recordFailure(providerId, reason, error, context = {}) {
+    const rec = ensureRecord(providerId);
+    if (!rec) return null;
+    const classification = mapProviderFailure(reason, error, context);
+    const ts = now();
+    rec.totalFailure += 1;
+    rec.lastErrorReason = classification.reasonCode;
+    rec.lastErrorAt = ts;
+
+    // 仅对通道级或瞬态故障计入健康降级；用户内容审核/参数错误/主动取消不拉黑通道。
+    if (classification.isFailoverEligible || classification.triggersImmediateCooldown) {
+      rec.consecutiveFailures += 1;
+      if (classification.triggersImmediateCooldown || rec.consecutiveFailures >= failureThreshold) {
+        rec.status = "cooling";
+        rec.cooldownUntil = ts + cooldownMs;
+      } else {
+        rec.status = "degraded";
+      }
+    }
+    return {
+      record: formatRecord(rec),
+      classification
+    };
+  }
+
+  function isCooling(providerId) {
+    const rec = refreshStatus(ensureRecord(providerId));
+    if (!rec) return false;
+    return rec.status === "cooling" && Number.isFinite(rec.cooldownUntil) && rec.cooldownUntil > now();
+  }
+
+  function reset(providerId = null) {
+    if (providerId) {
+      const rec = ensureRecord(providerId);
+      if (!rec) return false;
+      rec.consecutiveFailures = 0;
+      rec.cooldownUntil = null;
+      rec.status = "healthy";
+      rec.lastErrorReason = null;
+      return true;
+    }
+    for (const rec of records.values()) {
+      rec.consecutiveFailures = 0;
+      rec.cooldownUntil = null;
+      rec.status = "healthy";
+      rec.lastErrorReason = null;
+    }
+    return true;
+  }
+
+  function formatRecord(rec) {
+    refreshStatus(rec);
+    return {
+      id: rec.id,
+      label: rec.label,
+      variant: rec.variant,
+      status: rec.status,
+      consecutiveFailures: rec.consecutiveFailures,
+      totalSuccess: rec.totalSuccess,
+      totalFailure: rec.totalFailure,
+      cooldownUntil: rec.cooldownUntil,
+      lastErrorReason: rec.lastErrorReason,
+      lastErrorAt: rec.lastErrorAt,
+      lastSuccessAt: rec.lastSuccessAt,
+      avgDurationMs: rec.durationSamples > 0 ? Math.round(rec.totalDurationMs / rec.durationSamples) : null
+    };
+  }
+
+  function getHealthSnapshot() {
+    return [...records.values()].map(formatRecord);
+  }
+
+  return Object.freeze({
+    recordSuccess,
+    recordFailure,
+    isCooling,
+    reset,
+    getHealthSnapshot
+  });
+}
+
+function createProviderRouter({ registry, healthTracker } = {}) {
+  if (!registry || typeof registry.get !== "function") {
+    throw new TypeError("ProviderRouter 需要有效的 registry。");
+  }
+  const tracker = healthTracker || createProviderHealthTracker();
+
+  function selectRoute({
+    primaryProvider = "",
+    fallbackProviders = [],
+    attemptedProviders = [],
+    preferredDefault = "chatopens"
+  } = {}) {
+    const normalized = normalizeFallbackChain(primaryProvider || preferredDefault, fallbackProviders);
+    const attempted = new Set(Array.isArray(attemptedProviders) ? attemptedProviders : []);
+    const candidates = normalized.chain.filter((id) => registry.has(id) && !attempted.has(id));
+    if (candidates.length === 0) {
+      return {
+        providerId: null,
+        provider: null,
+        isFallback: false,
+        skippedCooling: [],
+        remainingFallbacks: []
+      };
+    }
+
+    const skippedCooling = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const id = candidates[i];
+      if (!tracker.isCooling(id)) {
+        return {
+          providerId: id,
+          provider: registry.get(id),
+          isFallback: id !== normalized.primaryProvider,
+          skippedCooling,
+          remainingFallbacks: candidates.slice(i + 1)
+        };
+      }
+      skippedCooling.push(id);
+    }
+
+    // 全部候选均处于冷却期时，退回第一个未尝试候选避免彻底死锁。
+    const fallbackId = candidates[0];
+    return {
+      providerId: fallbackId,
+      provider: registry.get(fallbackId),
+      isFallback: fallbackId !== normalized.primaryProvider,
+      skippedCooling: [],
+      remainingFallbacks: candidates.slice(1),
+      allCandidatesCooling: true
+    };
+  }
+
+  function resolveFailover({
+    primaryProvider = "",
+    fallbackProviders = [],
+    failedProviderId,
+    reason,
+    error,
+    context = {},
+    attemptedProviders = []
+  } = {}) {
+    const failedId = normalizeWebProviderId(failedProviderId);
+    const failure = tracker.recordFailure(failedId, reason, error, context);
+    const classification = failure?.classification || mapProviderFailure(reason, error, context);
+    const nextAttempted = [...new Set([...(Array.isArray(attemptedProviders) ? attemptedProviders : []), ...(failedId ? [failedId] : [])])];
+
+    if (!classification.isFailoverEligible) {
+      return {
+        shouldFailover: false,
+        classification,
+        nextProviderId: null,
+        nextProvider: null,
+        attemptedProviders: nextAttempted
+      };
+    }
+
+    const route = selectRoute({
+      primaryProvider,
+      fallbackProviders,
+      attemptedProviders: nextAttempted,
+      preferredDefault: primaryProvider || failedId || "chatopens"
+    });
+
+    return {
+      shouldFailover: Boolean(route.providerId),
+      classification,
+      nextProviderId: route.providerId,
+      nextProvider: route.provider,
+      skippedCooling: route.skippedCooling,
+      attemptedProviders: nextAttempted
+    };
+  }
+
+  async function executeWithFailover(taskContext, {
+    primaryProvider = "chatopens",
+    fallbackProviders = [],
+    idempotencyKey = "",
+    onSwitch = () => {}
+  } = {}) {
+    const attempted = [];
+    const attempts = [];
+    const initialRoute = selectRoute({ primaryProvider, fallbackProviders, attemptedProviders: attempted });
+    let currentId = initialRoute.providerId;
+    let currentProvider = initialRoute.provider;
+    let isFallback = initialRoute.isFallback;
+
+    while (currentId && currentProvider) {
+      const attemptKey = idempotencyKey ? `${idempotencyKey}:${currentId}` : undefined;
+      const startedAt = Date.now();
+      let handle = null;
+      try {
+        handle = await currentProvider.submit(taskContext, { idempotencyKey: attemptKey });
+        const result = await currentProvider.fetchResult(handle);
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        tracker.recordSuccess(currentId, durationMs);
+        attempts.push({ providerId: currentId, status: "succeeded", durationMs, isFallback });
+        return {
+          ok: true,
+          providerId: currentId,
+          providerVariant: currentProvider.variant,
+          durationMs,
+          isFallback,
+          attempts,
+          result
+        };
+      } catch (error) {
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        const reason = error?.reason || error?.code || "unknown_error";
+        const decision = resolveFailover({
+          primaryProvider,
+          fallbackProviders,
+          failedProviderId: currentId,
+          reason,
+          error,
+          context: { submittedConfirmed: Boolean(handle?.submitted && error?.afterConfirmedSubmit) },
+          attemptedProviders: attempted
+        });
+        attempted.push(currentId);
+        attempts.push({
+          providerId: currentId,
+          status: "failed",
+          durationMs,
+          reasonCode: decision.classification.reasonCode,
+          isFailoverEligible: decision.classification.isFailoverEligible
+        });
+
+        if (!decision.shouldFailover || !decision.nextProviderId) {
+          const finalError = error instanceof Error ? error : new Error(String(error || reason));
+          finalError.providerId = currentId;
+          finalError.classification = decision.classification;
+          finalError.attempts = attempts;
+          throw finalError;
+        }
+
+        onSwitch({
+          fromProviderId: currentId,
+          toProviderId: decision.nextProviderId,
+          reasonCode: decision.classification.reasonCode
+        });
+        currentId = decision.nextProviderId;
+        currentProvider = decision.nextProvider;
+        isFallback = true;
+      }
+    }
+
+    throw new Error("没有可用的网页生图 Provider。");
+  }
+
+  return Object.freeze({
+    registry,
+    healthTracker: tracker,
+    selectRoute,
+    resolveFailover,
+    executeWithFailover
+  });
+}
+
 // background-src/background/failureAndMetrics.js
 const RESULT_RECOVERY_REASONS = new Set(["image_download_failed", "result_delivery_pending", "result_capture_failed", "submission_unconfirmed"]);
 const AUTO_RECOVERABLE_FAIL_REASONS = new Set([
@@ -7961,6 +8743,16 @@ const runningStartedAt = new Map();
 
 // background-src/background/taskScheduler.js
 void collectCompatibilityInfo;
+
+const webProviderRegistry = createProviderRegistry(createDefaultWebProviders({
+  chatopens: { preferredMirrorRoot },
+  chatopensWork: { preferredMirrorRoot }
+}));
+const providerHealthTracker = createProviderHealthTracker();
+const providerRouter = createProviderRouter({
+  registry: webProviderRegistry,
+  healthTracker: providerHealthTracker
+});
 
 function setQueue(nextQueue) {
   queue = nextQueue;
@@ -9876,6 +10668,13 @@ async function handlePageTaskMessage(message, senderTab, rejectionContext) {
       if (message.type === "TASK_ERROR" && scope?.agentTest !== true && classifyTaskError(message.reason, message) === "recoverable") {
         autoRetryScheduled = await scheduleAutomaticRetry(key, scope, message.reason, message.detail);
       }
+      const execProviderId = typeof providerIdForUrl === "function"
+        ? (providerIdForUrl(conversationUrl || senderTab?.url) || "")
+        : "";
+      if (typeof providerHealthTracker !== "undefined" && execProviderId) {
+        if (message.type === "TASK_RESULT") providerHealthTracker.recordSuccess(execProviderId, durationMs);
+        else providerHealthTracker.recordFailure(execProviderId, message.reason, message);
+      }
       if (!autoRetryScheduled && typeof recordTaskMetric === "function") {
         const clsInfo = message.type === "TASK_ERROR"
           ? globalThis.__jsbFailureClassifierPolicy?.classifyFailure?.(message.reason, message)
@@ -10960,6 +11759,23 @@ function handleCanvasBackgroundMessage(raw, sender, sendResponse) {
       (error) => sendResponse({ accepted: false, entries: [], returnTrace: [], failureEntries: [], error: error instanceof Error ? error.message : String(error) })
     );
     return true;
+  }
+  if (raw && raw.type === "GET_PROVIDER_HEALTH") {
+    sendResponse({
+      accepted: true,
+      providers: providerHealthTracker.getHealthSnapshot(),
+      capabilities: webProviderRegistry.listCapabilities()
+    });
+    return false;
+  }
+  if (raw && raw.type === "RESET_PROVIDER_HEALTH") {
+    const targetId = typeof raw.providerId === "string" && raw.providerId.trim() ? raw.providerId.trim() : null;
+    providerHealthTracker.reset(targetId);
+    sendResponse({
+      accepted: true,
+      providers: providerHealthTracker.getHealthSnapshot()
+    });
+    return false;
   }
   if (raw && raw.type === "REMOVE_FAILED_TASK") {
     if (typeof raw.taskKey !== "string") {
