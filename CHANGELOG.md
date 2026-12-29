@@ -11,6 +11,23 @@
 
 ---
 
+## [4.0.0-beta.2] - 2026-12-29
+
+> **4.0 升级路线 P4｜画布内核绞杀者（Strangler-Fig）源码化重建、原生写锁与性能基准**
+
+### Added
+- 新增独立源码目录 `canvas-app/`（React 19.3.1 + `@xyflow/react@13.1.0` + `dexie@4.4.5`），完整实现 `gpt-node-canvas` v20 JSON Schema（`canvas-app/schema/gpt-node-canvas.schema.json`、`projectSchema.js`）、`CoreCanvasRepository`、`canvasStore` 及 4 个零 DOM 爬虫原生插件（智能网格排列避让、对比节点滑块防误拖、视口裁剪降载、后台运行时桥接）。
+- 新增构建与漂移校验脚本 `scripts/build-canvas-app.cjs`（`npm run build:canvas-app` / `build:canvas-app:check`），构建输出 `renderer/canvas/assets/canvas-next.js` 与 `canvas-next.css`，并纳入 `verify-release` 与 GitHub Actions CI 门禁。
+- 新增 `renderer/canvas/workbench/canvasEnginePolicy.mjs` 与工作台「备份与维护」内「画布内核引擎（Strangler 渐进切换）」卡片，支持通过 `?canvasEngine=next` 或持久化开关在 `legacy` / `next` 内核间无损互切（零顶部按钮侵入，共享同一 `gpt-node-canvas` v20 数据库）。
+- `CoreCanvasRepository` 内置原生写锁（`pauseWrites` / `resumeWrites` / `withWritePermit`），新内核彻底摆脱对 `IDBDatabase.prototype.transaction` 的原型补丁依赖。
+- 新增 50 / 200 / 500 节点性能基准脚本 `scripts/bench-canvas.cjs`（`npm run bench:canvas`）并接入 Nightly CI，以及全链路契约测试 `tests/canvas-app-next.test.cjs`。
+
+### Changed
+- 更新 `eslint.config.mjs` 纳入 `canvas-app/**/*.{js,jsx}` 校验；更新 `scripts/metrics.cjs` 将源码构建产物（`canvas-next.js` / `canvas-next.css`）与无源码历史产物分离度量。
+- 同步版本号至 `4.0.0-beta.2`。
+
+---
+
 ## [4.0.0-beta.1] - 2026-12-29
 
 > **4.0 升级路线 P3｜网页生图 Provider 抽象、主备降级路由与画廊谱系（纯网页通道，不接入付费 API）**

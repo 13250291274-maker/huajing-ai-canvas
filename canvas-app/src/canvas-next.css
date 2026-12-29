@@ -1,0 +1,82 @@
+.canvas-app[data-canvas-engine="next"] {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+  background: var(--bg-0, #0d0e11);
+  color: var(--text-1, #f3f3f4);
+  overflow: hidden;
+}
+
+.canvas-app[data-canvas-engine="next"] .app-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 48px;
+  padding: 0 14px;
+  background: var(--bg-1, #14161a);
+  border-bottom: 1px solid var(--line-2, #2a2d35);
+  z-index: 20;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-stage {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line-2, #323642);
+  background: var(--bg-2, #1d2028);
+  color: var(--text-1, #f3f3f4);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-node {
+  min-width: 220px;
+  max-width: 320px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-1, #171920);
+  border: 1px solid var(--line-2, #2e3340);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  font-size: 12px;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-node__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-node__badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: rgba(99, 102, 241, 0.18);
+  color: #a5b4fc;
+}
+
+.canvas-app[data-canvas-engine="next"] .canvas-next-meta {
+  color: var(--text-2, #9aa0ae);
+  font-size: 11px;
+}

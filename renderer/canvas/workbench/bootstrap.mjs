@@ -44,6 +44,7 @@ import {
 import { createWorkbenchDb, createWorkbenchDbClient } from "./storage/workbenchDb.mjs";
 import * as corePortableStorage from "./storage/corePortableStorage.mjs";
 import { createPortableBackupService, createPortableBlobDigest } from "./storage/portableBackupService.mjs";
+import { persistCanvasEngine, resolveCanvasEngine } from "./canvasEnginePolicy.mjs";
 
 export function installWorkbench(windowObject = globalThis) {
   const existing = windowObject.__jsbCanvasWorkbenchUI;
@@ -599,6 +600,11 @@ export function installWorkbench(windowObject = globalThis) {
       if (updaterStatus) shell?.setStudioData({ updaterStatus });
       const healthResp = await sendMessage({ type: "GET_PROVIDER_HEALTH" }).catch(() => null);
       if (Array.isArray(healthResp?.providers)) shell?.setStudioData({ providerHealth: healthResp.providers });
+      const activeEngine = windowObject.huajingCanvasEngine || resolveCanvasEngine({
+        search: windowObject.location?.search || "",
+        storage: featureStorage
+      });
+      shell?.setStudioData({ canvasEngine: activeEngine });
       return transfer;
     } catch (error) {
       coreWriteGate?.failClosed?.(error);
@@ -1241,6 +1247,15 @@ export function installWorkbench(windowObject = globalThis) {
         shell?.setStatus(msg);
         return { status: "rejected", error: msg };
       }
+    }
+    if (action === "set-canvas-engine") {
+      const nextEngine = persistCanvasEngine(payload?.engine, featureStorage);
+      shell?.setStudioData({ canvasEngine: nextEngine });
+      shell?.setStatus(`已切换默认画布内核为 ${nextEngine === "next" ? "4.0 新内核 (next)" : "经典内核 (legacy)"}，正在重新加载…`);
+      if (typeof windowObject.location?.reload === "function") {
+        windowObject.location.reload();
+      }
+      return { status: "ok", engine: nextEngine };
     }
     if (action === "export-diagnostic-bundle") {
       const desktop = windowObject.jsbDesktop;

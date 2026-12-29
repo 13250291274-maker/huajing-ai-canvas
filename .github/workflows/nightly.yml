@@ -32,6 +32,9 @@ jobs:
       - name: Verify release metadata
         run: npm run verify-release
 
+      - name: Run canvas-next 50/200/500 node performance benchmark
+        run: npm run bench:canvas
+
       - name: Build unpacked Windows directory
         run: npm run build:dir
 

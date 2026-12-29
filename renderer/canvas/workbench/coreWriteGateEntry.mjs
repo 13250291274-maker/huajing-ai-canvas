@@ -1,3 +1,5 @@
+import { resolveCanvasEngine } from "./canvasEnginePolicy.mjs";
+
 const gate = globalThis.__jsbCoreWriteGate;
 if (!gate || typeof gate.withPortableWritePermit !== "function" || !gate.ready) {
   const fallback = document.getElementById("root");
@@ -5,7 +7,25 @@ if (!gate || typeof gate.withPortableWritePermit !== "function" || !gate.ready) 
 } else {
   await gate.ready;
   globalThis.__jsbCoreWriteGateStartup = gate.getStatus();
-  await import("../assets/index-DW_kZ87Q.js");
+  const canvasEngine = resolveCanvasEngine({
+    search: globalThis.location?.search || "",
+    storage: (() => {
+      try { return globalThis.localStorage; } catch { return null; }
+    })()
+  });
+  globalThis.huajingCanvasEngine = canvasEngine;
+  if (canvasEngine === "next") {
+    if (typeof document !== "undefined" && document.head && !document.getElementById("huajing-canvas-next-css")) {
+      const link = document.createElement("link");
+      link.id = "huajing-canvas-next-css";
+      link.rel = "stylesheet";
+      link.href = "./assets/canvas-next.css";
+      document.head.appendChild(link);
+    }
+    await import("../assets/canvas-next.js");
+  } else {
+    await import("../assets/index-DW_kZ87Q.js");
+  }
   await import("./bootstrap.mjs");
   if (gate.getStatus().locked) {
     const workbench = globalThis.__jsbCanvasWorkbenchUI;

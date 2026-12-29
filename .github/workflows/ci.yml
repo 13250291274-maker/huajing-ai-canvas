@@ -38,6 +38,9 @@ jobs:
       - name: Verify release metadata
         run: npm run verify-release
 
+      - name: Verify canvas-app bundle drift
+        run: npm run build:canvas-app:check
+
       - name: Run ESLint baseline gate
         run: npm run lint
 

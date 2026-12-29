@@ -1095,6 +1095,32 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
     providerCard.append(providerActions);
     section.append(providerCard);
 
+    // P4 / v4.0.0-beta.2: 画布内核绞杀者切换开关（零顶部按钮侵入）
+    const engineCard = createElement(document, "section", "wb-studio-card");
+    engineCard.setAttribute("aria-label", "画布内核引擎切换");
+    engineCard.append(createElement(document, "h3", "wb-studio-card__title", "画布内核引擎（Strangler 渐进切换）"));
+    const currentEngine = data.canvasEngine === "next" ? "next" : "legacy";
+    engineCard.append(createElement(document, "p", "wb-content__copy",
+      `当前运行内核：${currentEngine === "next" ? "4.0 源码化新内核 (next · React 19 + XYFlow v13 · 零 DOM 外挂)" : "3.x 经典稳定内核 (legacy)"}。两套内核共用同一份本地 gpt-node-canvas v20 数据库，随时可无损互切。`));
+    const engineActions = createElement(document, "div", "wb-studio-actions");
+    const engineSelect = createElement(document, "select", "wb-input");
+    engineSelect.setAttribute("aria-label", "选择画布内核引擎");
+    engineSelect.setAttribute("data-canvas-engine-select", "1");
+    [
+      { value: "legacy", label: "经典稳定内核 (legacy · 默认)" },
+      { value: "next", label: "4.0 新内核预览 (next · 源码化)" }
+    ].forEach((optDef) => {
+      const opt = createElement(document, "option", "", optDef.label);
+      opt.value = optDef.value;
+      if (currentEngine === optDef.value) opt.selected = true;
+      engineSelect.append(opt);
+    });
+    const applyEngineBtn = createButton(document, "set-canvas-engine", "切换并重新加载", "wb-button wb-button--quiet");
+    applyEngineBtn.addEventListener("click", () => send("set-canvas-engine", { engine: engineSelect.value }));
+    engineActions.append(engineSelect, applyEngineBtn);
+    engineCard.append(engineActions);
+    section.append(engineCard);
+
     container.append(section);
   }
 

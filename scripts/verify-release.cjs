@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { checkBackgroundDrift } = require('./build-background.cjs');
+const { checkCanvasAppDrift } = require('./build-canvas-app.cjs');
 
 const root = process.cwd();
 const canvasRoot = path.join(root, 'renderer', 'canvas');
@@ -89,6 +90,10 @@ async function main() {
   if (!drift.ok) {
     errors.push(drift.reason);
   }
+  const canvasDrift = await checkCanvasAppDrift(root);
+  if (!canvasDrift.ok) {
+    errors.push(canvasDrift.reason);
+  }
 
   if (errors.length) {
     for (const error of errors) console.error(`verify-release: ${error}`);
@@ -96,7 +101,10 @@ async function main() {
     return;
   }
 
-  const driftNote = drift.skipped ? '' : '; background drift check passed';
+  const driftNotes = [];
+  if (!drift.skipped) driftNotes.push('background drift check passed');
+  if (!canvasDrift.skipped) driftNotes.push('canvas-app drift check passed');
+  const driftNote = driftNotes.length ? `; ${driftNotes.join('; ')}` : '';
   console.log(`verify-release: release metadata verified (${version}; ${actualFiles.length} canvas files${driftNote})`);
 }
 

@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://huajing.local/schemas/gpt-node-canvas.v20.schema.json",
+  "title": "Huajing gpt-node-canvas Core Database & Project Export Contract (IDB v20 / Dexie v2)",
+  "type": "object",
+  "required": ["databaseName", "dexieVersion", "idbVersion", "stores", "exportFormat"],
+  "properties": {
+    "databaseName": { "const": "gpt-node-canvas" },
+    "dexieVersion": { "const": 2 },
+    "idbVersion": { "const": 20 },
+    "stores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projects", "assets", "runs", "libraryItems", "settings"],
+      "properties": {
+        "projects": {
+          "type": "object",
+          "required": ["id", "name", "graph", "createdAt", "updatedAt"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "name": { "type": "string" },
+            "createdAt": { "type": "number" },
+            "updatedAt": { "type": "number" },
+            "graph": { "$ref": "#/$defs/graph" }
+          }
+        },
+        "assets": {
+          "type": "object",
+          "required": ["id", "blob", "createdAt"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "blob": { "description": "Binary Blob or serialized base64/mimeType entry in export JSON" },
+            "createdAt": { "type": "number" }
+          }
+        },
+        "runs": {
+          "type": "object",
+          "required": ["id", "projectId", "taskId", "startedAt"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "projectId": { "type": "string", "minLength": 1 },
+            "taskId": { "type": "string", "minLength": 1 },
+            "startedAt": { "type": "number" },
+            "status": { "type": "string" }
+          }
+        },
+        "libraryItems": {
+          "type": "object",
+          "required": ["id", "name", "updatedAt"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "name": { "type": "string" },
+            "sourceKey": { "type": "string" },
+            "updatedAt": { "type": "number" }
+          }
+        },
+        "settings": {
+          "type": "object",
+          "required": ["key"],
+          "properties": {
+            "key": { "type": "string", "minLength": 1 },
+            "value": {}
+          }
+        }
+      }
+    },
+    "exportFormat": {
+      "type": "object",
+      "required": ["format", "version", "project", "assets"],
+      "properties": {
+        "format": { "const": "gpt-node-canvas" },
+        "version": { "const": 1 },
+        "project": { "$ref": "#/properties/stores/properties/projects" },
+        "assets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["mimeType", "base64"],
+            "properties": {
+              "mimeType": { "type": "string" },
+              "base64": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "position": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["image", "text", "file", "task", "result", "text_result", "compare", "group"]
+        },
+        "title": { "type": "string" },
+        "position": { "$ref": "#/$defs/position" },
+        "assetId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "runId": { "type": "string" },
+        "deliveryId": { "type": "string" },
+        "providerId": { "type": "string" },
+        "providerVariant": { "type": "string" },
+        "executionDurationMs": { "type": "number" },
+        "prompt": { "type": "string" },
+        "status": { "type": "string" },
+        "aspectRatio": { "type": "string" },
+        "inputEdgeOrder": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "required": ["id", "source", "target"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "target": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string" }
+      }
+    },
+    "graph": {
+      "type": "object",
+      "required": ["nodes", "edges"],
+      "properties": {
+        "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+        "edges": { "type": "array", "items": { "$ref": "#/$defs/edge" } }
+      }
+    }
+  }
+}

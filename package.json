@@ -1,7 +1,7 @@
 {
   "name": "jsb-desktop",
   "productName": "画境 AI 画布",
-  "version": "4.0.0-beta.1",
+  "version": "4.0.0-beta.2",
   "description": "画境 AI 画布独立 Windows 桌面版",
   "private": true,
   "main": "src/main.js",
@@ -9,6 +9,9 @@
     "sync-version": "node scripts/sync-version.cjs --sync-files",
     "build:background": "node scripts/build-background.cjs",
     "build:background:check": "node scripts/build-background.cjs --check",
+    "build:canvas-app": "node scripts/build-canvas-app.cjs",
+    "build:canvas-app:check": "node scripts/build-canvas-app.cjs --check",
+    "bench:canvas": "node scripts/bench-canvas.cjs",
     "verify-release": "node scripts/verify-release.cjs",
     "lint": "node scripts/lint-check.cjs",
     "lint:update-baseline": "node scripts/lint-check.cjs --update-baseline",
@@ -31,6 +34,7 @@
     "test:v38": "node scripts/test-v38.cjs"
   },
   "devDependencies": {
+    "@xyflow/react": "13.1.0",
     "dexie": "4.4.5",
     "electron": "44.10.2",
     "electron-builder": "26.15.3",
@@ -39,6 +43,8 @@
     "fake-indexeddb": "6.2.9",
     "globals": "17.15.1",
     "playwright": "1.62.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "7.1.2"
   },
   "dependencies": {

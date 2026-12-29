@@ -1,10 +1,12 @@
 {
-  "version": "4.0.0-beta.1",
+  "version": "4.0.0-beta.2",
   "minimumChromeVersion": "102",
   "files": [
     "BUILD_INFO.json",
     "aiProviderPolicy.js",
     "assetLifecyclePolicy.js",
+    "assets/canvas-next.css",
+    "assets/canvas-next.js",
     "assets/flow-DNGrGf5k.js",
     "assets/icons-CW7XTAt8.js",
     "assets/image-controls/camera-style-reference.webp",
@@ -138,6 +140,7 @@
     "watchFolderIngest.js",
     "workbench/assistant.css",
     "workbench/bootstrap.mjs",
+    "workbench/canvasEnginePolicy.mjs",
     "workbench/coreWriteGateEntry.mjs",
     "workbench/domain/assetCatalog.mjs",
     "workbench/domain/assistantPlan.mjs",

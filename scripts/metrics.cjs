@@ -59,6 +59,7 @@ function collectMetrics(root = DEFAULT_ROOT) {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   const canvasRoot = path.join(root, 'renderer', 'canvas');
   const backgroundSrcRoot = path.join(root, 'background-src');
+  const canvasAppRoot = path.join(root, 'canvas-app');
   const srcRoot = path.join(root, 'src');
   const testsRoot = path.join(root, 'tests');
   const assetsRoot = path.join(canvasRoot, 'assets');
@@ -81,6 +82,9 @@ function collectMetrics(root = DEFAULT_ROOT) {
     }),
     ...walkFiles(backgroundSrcRoot, {
       predicate: (_, name) => name.endsWith('.js') || name.endsWith('.mjs')
+    }),
+    ...walkFiles(canvasAppRoot, {
+      predicate: (_, name) => name.endsWith('.js') || name.endsWith('.jsx') || name.endsWith('.mjs')
     }),
     ...walkFiles(canvasRoot, {
       skipDir: (name, full) => SKIP_DIRS.has(name) || path.resolve(full) === path.resolve(assetsRoot),
@@ -125,16 +129,36 @@ function collectMetrics(root = DEFAULT_ROOT) {
 
   fileLineEntries.sort((a, b) => b.lines - a.lines || (a.file < b.file ? -1 : 1));
 
-  // 2. 产物代码度量（background.js 与预构建 assets/*.js）
-  const prebuiltJsFiles = walkFiles(assetsRoot, {
+  // 2. 产物代码度量（区分无源码预构建 assets/*.js 与源码构建生成的 canvas-next.js）
+  const allAssetJsFiles = walkFiles(assetsRoot, {
     predicate: (_, name) => name.endsWith('.js')
   });
+  const prebuiltJsFiles = [];
+  let canvasNextJsBytes = 0;
+  for (const f of allAssetJsFiles) {
+    const head = fs.readFileSync(f, 'utf8').slice(0, 256);
+    if (/^\/\/ GENERATED\b/m.test(head)) {
+      canvasNextJsBytes += fs.statSync(f).size;
+    } else {
+      prebuiltJsFiles.push(f);
+    }
+  }
   const prebuiltJsBytes = prebuiltJsFiles.reduce((sum, f) => sum + fs.statSync(f).size, 0);
 
-  // 3. CSS 与内置图片体积
-  const cssFiles = walkFiles(canvasRoot, {
+  // 3. CSS 与内置图片体积（区分传统手写/遗留 CSS 与源码生成的 canvas-next.css）
+  const allCssFiles = walkFiles(canvasRoot, {
     predicate: (_, name) => name.endsWith('.css')
   });
+  const cssFiles = [];
+  let canvasNextCssBytes = 0;
+  for (const f of allCssFiles) {
+    const head = fs.readFileSync(f, 'utf8').slice(0, 256);
+    if (/^\/\* GENERATED\b/m.test(head)) {
+      canvasNextCssBytes += fs.statSync(f).size;
+    } else {
+      cssFiles.push(f);
+    }
+  }
   const cssBytes = cssFiles.reduce((sum, f) => sum + fs.statSync(f).size, 0);
 
   const imageFiles = walkFiles(canvasRoot, {
@@ -203,7 +227,9 @@ function collectMetrics(root = DEFAULT_ROOT) {
       backgroundSourceMarkers,
       backgroundGeneratedHeader,
       prebuiltJsFiles: prebuiltJsFiles.length,
-      prebuiltJsBytes
+      prebuiltJsBytes,
+      canvasNextJsBytes,
+      canvasNextCssBytes
     },
     domCoupling: {
       mutationObserverCount,
@@ -263,7 +289,7 @@ function formatSummary(m) {
   const lines = [
     `=== 画境 AI 画布 工程指标快照 (v${m.version} | Node ${m.nodeVersion}) ===`,
     `代码规模: ${m.codebase.handwrittenLines} 行 / ${m.codebase.handwrittenFiles} 文件`,
-    `无源码产物: background.js=${m.artifacts.backgroundLines} 行 (标记 ${m.artifacts.backgroundSourceMarkers}, 已源码构建=${m.artifacts.backgroundGeneratedHeader}); 预构建主包=${formatBytes(m.artifacts.prebuiltJsBytes)} (${m.artifacts.prebuiltJsFiles} 文件)`,
+    `无源码产物: background.js=${m.artifacts.backgroundLines} 行 (标记 ${m.artifacts.backgroundSourceMarkers}, 已源码构建=${m.artifacts.backgroundGeneratedHeader}); 预构建主包=${formatBytes(m.artifacts.prebuiltJsBytes)} (${m.artifacts.prebuiltJsFiles} 文件); 源码新内核=${formatBytes(m.artifacts.canvasNextJsBytes || 0)} JS / ${formatBytes(m.artifacts.canvasNextCssBytes || 0)} CSS`,
     `DOM 外挂: MutationObserver=${m.domCoupling.mutationObserverCount}, querySelector=${m.domCoupling.querySelectorCount}, react-flow__=${m.domCoupling.reactFlowSelectorCount}, __jsb*=${m.domCoupling.jsbGlobalCount}`,
     `静态资源: CSS=${formatBytes(m.assets.cssBytes)} (${m.assets.cssFiles} 文件), 图片=${formatBytes(m.assets.imageBytes)} (${m.assets.imageFiles} 文件), 安装包=${m.assets.installerFile ? `${m.assets.installerFile} (${formatBytes(m.assets.installerBytes)})` : '未构建'}`,
     `数据契约: huajing-workbench=v${m.dataContracts.workbenchDbVersion}, portableBackup=v${m.dataContracts.portableBackupFormatVersion}`,

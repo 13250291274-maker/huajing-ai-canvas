@@ -127,6 +127,32 @@ export default [
     },
     rules: CORE_RULES
   },
+  // 新画布内核源码（canvas-app/）
+  {
+    files: ['canvas-app/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'module',
+      globals: BROWSER_EXTENSION_GLOBALS
+    },
+    rules: CORE_RULES
+  },
+  {
+    files: ['canvas-app/**/*.jsx'],
+    languageOptions: {
+      ecmaVersion: 2024,
+      sourceType: 'module',
+      parserOptions: {
+        ecmaFeatures: { jsx: true }
+      },
+      globals: BROWSER_EXTENSION_GLOBALS
+    },
+    rules: {
+      ...CORE_RULES,
+      // 无 react 插件时核心 no-unused-vars 不追踪 JSX 标签引用，仅在 .jsx 中豁免
+      'no-unused-vars': 'off'
+    }
+  },
   // 渲染层传统外挂 / 策略 UMD 脚本
   {
     files: ['renderer/canvas/*.js'],
