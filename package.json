@@ -1,7 +1,7 @@
 {
   "name": "jsb-desktop",
   "productName": "画境 AI 画布",
-  "version": "4.0.0-beta.2",
+  "version": "4.0.0",
   "description": "画境 AI 画布独立 Windows 桌面版",
   "private": true,
   "main": "src/main.js",
@@ -12,6 +12,7 @@
     "build:canvas-app": "node scripts/build-canvas-app.cjs",
     "build:canvas-app:check": "node scripts/build-canvas-app.cjs --check",
     "bench:canvas": "node scripts/bench-canvas.cjs",
+    "test:visual": "node scripts/visual-regression.cjs",
     "verify-release": "node scripts/verify-release.cjs",
     "lint": "node scripts/lint-check.cjs",
     "lint:update-baseline": "node scripts/lint-check.cjs --update-baseline",

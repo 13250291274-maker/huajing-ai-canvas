@@ -14,13 +14,16 @@
     <script src="./canvasWorkbenchBridgePolicy.js"></script>
     <script type="module" src="./desktop-bootstrap.js"></script>
 
+    <!-- [4.0 P5] 唯一 Design Token 源（深色/浅色/霓虹统一口径），最先就位 -->
+    <link rel="stylesheet" href="./tokens.css">
+
     <!-- [WORK] 性能降级样式 + 特效分级控制器：必须最先就位，
          否则首帧会先跑一遍完整动效再被关掉。 -->
     <link rel="stylesheet" href="./performance.css">
     <script src="./effectsController.js"></script>
 
-    <!-- [BU] 首屏阻塞样式只保留基础主题与结构层；装饰层（v1-upgrade / visual-v3 / studio-v18）
-         改由 lazyLoader 在空闲时注入，不再拖慢首次绘制。 -->
+    <!-- [BU] 首屏样式已收敛为三层（tokens → 基础/画布主题 → 工作台页面）；
+         延迟面板视觉层（visual-v3 / huajing-panels-theme）由 lazyLoader 空闲注入。 -->
     <link rel="stylesheet" crossorigin href="./assets/index-BnKmHxkv.css">
     <link rel="stylesheet" href="./ui-redesign.css">
     <link rel="stylesheet" href="./image-control-panel.css">

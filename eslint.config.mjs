@@ -81,7 +81,8 @@ export default [
   {
     files: [
       'scripts/test-*.cjs',
-      'scripts/gallery-layout-smoke.cjs'
+      'scripts/gallery-layout-smoke.cjs',
+      'scripts/visual-regression.cjs'
     ],
     languageOptions: {
       ecmaVersion: 2024,

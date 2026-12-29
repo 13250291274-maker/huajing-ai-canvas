@@ -1,6 +1,8 @@
 # 画境 AI 画布（Huajing AI Canvas）
 
-**4.0.0-beta.2（当前预览版）**　[4.0 路线 P4 画布内核绞杀者源码化重建、原生写锁与性能基准](docs/releases/README_RELEASE_4.0.0-beta.2.md)　|　[完整更新日志](CHANGELOG.md)　|　[4.0 升级方案](docs/release-4.0.0/huajing-4.0-upgrade-plan.md)
+**4.0.0（最新正式版）**　[4.0 架构全面升级：后台去产物化、增量更新、网页通道容错路由、新画布内核与样式收敛](docs/releases/README_RELEASE_4.0.0.md)　|　[完整更新日志](CHANGELOG.md)　|　[4.0 升级方案](docs/release-4.0.0/huajing-4.0-upgrade-plan.md)
+
+**4.0.0-beta.2**　[4.0 路线 P4 画布内核绞杀者源码化重建、原生写锁与性能基准](docs/releases/README_RELEASE_4.0.0-beta.2.md)
 
 **4.0.0-beta.1**　[4.0 路线 P3 网页生图 Provider 抽象、主备降级路由与画廊谱系](docs/releases/README_RELEASE_4.0.0-beta.1.md)
 

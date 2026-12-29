@@ -11,6 +11,23 @@
 
 ---
 
+## [4.0.0] - 2026-12-29
+
+> **4.0 正式版（收官 P5 样式收敛 + 汇聚 P0–P5 全部升级成果）**
+
+### Added
+- **唯一 Design Token 源（P5）**：新增 `renderer/canvas/tokens.css`（统一深色默认 / 浅色 `[data-jsb-theme="light"]` / 霓虹 `[data-jsb-theme="neon"]` 全量设计令牌），在 `renderer/canvas/index.html` 最先加载，彻底消除 8 个主题文件重复声明 `:root` 令牌的问题。
+- **视觉回归与主题无漏色校验（P5）**：新增 `scripts/visual-regression.cjs`（`npm run test:visual`）与 `tests/design-tokens-and-css.test.cjs`，覆盖主画布、结果画廊、逐块精修、创作配方、客户选片册 5 大场景 × 深/浅双主题（10 组视图）像素差异与无漏色门禁，并接入 Nightly CI。
+
+### Changed
+- **多代 CSS 收敛与死规则清理（P5）**：
+  - 淘汰并删除 `v1-upgrade.css`、`studio-v18.css`、`huajing-canvas-theme.css` 三个历史叠层文件，按精确浏览器级联顺序归并存活规则至统一延迟视觉层 `huajing-panels-theme.css`；`visual-v3.css` 由 90.8 KB 收敛为 0.2 KB 契约薄层。
+  - 对 16 份留存样式表完成级联覆盖剪枝、冗余 `var(--*, fallback)` 清理、无效 `@keyframes` / 过时 `-webkit-` 前缀清理与现代 CSS Nesting 收敛，总 CSS 体积由 **476.9 KB 降至 311.5 KB（净省 165.4 KB / -34.7%；手写 CSS 由 439.9 KB 降至 274.6 KB / -37.6%）**；Playwright 10 组视觉回归最大像素差异 **0.17%**，深/浅双主题零漏色。
+- **4.0 全周期（P0–P5）能力汇合**：工程护栏（CI/ESLint/TS checkJs/metrics）、后台 `background-src/` 去产物化与 `workbenchDb` 模块化、应用内双通道增量更新与本地脱敏诊断包、纯网页生图 `WebImageProvider` 主备降级路由与画廊谱系、`canvas-app/` 绞杀者新画布内核与原生写锁、以及唯一 Design Token 与样式收敛全部合入 `4.0.0`。
+- 同步版本号至 `4.0.0`。
+
+---
+
 ## [4.0.0-beta.2] - 2026-12-29
 
 > **4.0 升级路线 P4｜画布内核绞杀者（Strangler-Fig）源码化重建、原生写锁与性能基准**

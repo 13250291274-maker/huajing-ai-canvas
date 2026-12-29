@@ -1,0 +1,83 @@
+{
+  "version": "4.0.0",
+  "nodeVersion": "v24.19.0",
+  "codebase": {
+    "handwrittenFiles": 253,
+    "handwrittenLines": 85371,
+    "topLargestFiles": [
+      {
+        "file": "renderer/canvas/contentScript.js",
+        "lines": 3389
+      },
+      {
+        "file": "renderer/canvas/canvasHooks.js",
+        "lines": 3156
+      },
+      {
+        "file": "renderer/canvas/sliceTool.js",
+        "lines": 2888
+      },
+      {
+        "file": "renderer/canvas/workbench/storage/workbenchDb.mjs",
+        "lines": 2797
+      },
+      {
+        "file": "background-src/background/taskScheduler.js",
+        "lines": 2180
+      },
+      {
+        "file": "renderer/canvas/workbench/bootstrap.mjs",
+        "lines": 2146
+      },
+      {
+        "file": "background-src/background/workbenchRpcAndRouter.js",
+        "lines": 1662
+      },
+      {
+        "file": "renderer/canvas/workbench/ui/galleryPanel.mjs",
+        "lines": 1644
+      },
+      {
+        "file": "src/main.js",
+        "lines": 1509
+      },
+      {
+        "file": "renderer/canvas/commandDeck.js",
+        "lines": 1377
+      }
+    ]
+  },
+  "artifacts": {
+    "backgroundLines": 12899,
+    "backgroundSourceMarkers": 2,
+    "backgroundGeneratedHeader": true,
+    "prebuiltJsFiles": 4,
+    "prebuiltJsBytes": 623477,
+    "canvasNextJsBytes": 601117,
+    "canvasNextCssBytes": 16871
+  },
+  "domCoupling": {
+    "mutationObserverCount": 44,
+    "querySelectorCount": 570,
+    "reactFlowSelectorCount": 89,
+    "jsbGlobalCount": 111,
+    "setIntervalCount": 11,
+    "setTimeoutCount": 118
+  },
+  "assets": {
+    "cssFiles": 16,
+    "cssBytes": 319015,
+    "imageFiles": 17,
+    "imageBytes": 3389779,
+    "installerFile": "Huajing-AI-Canvas-3.11.0-win-x64.exe",
+    "installerBytes": 145940789
+  },
+  "dataContracts": {
+    "workbenchDbVersion": 8,
+    "portableBackupFormatVersion": 4
+  },
+  "tests": {
+    "testFiles": 201,
+    "sourceReadingTests": 62
+  }
+}

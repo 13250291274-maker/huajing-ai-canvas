@@ -52,7 +52,7 @@ function makeHarness() {
   const thumbs = items.map((item, index) => [item.id, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg(item.width, item.height, index))}`]);
   const originals = items.map((item, index) => svg(item.width, item.height, index));
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="${canvasUrl}/assets/index-BnKmHxkv.css"><link rel="stylesheet" href="${canvasUrl}/ui-redesign.css"><link rel="stylesheet" href="${canvasUrl}/theme-v2.css"><link rel="stylesheet" href="${canvasUrl}/workbench/workbench.css"><link rel="stylesheet" href="${canvasUrl}/workspace-redesign.css">
+<link rel="stylesheet" href="${canvasUrl}/tokens.css"><link rel="stylesheet" href="${canvasUrl}/assets/index-BnKmHxkv.css"><link rel="stylesheet" href="${canvasUrl}/ui-redesign.css"><link rel="stylesheet" href="${canvasUrl}/theme-v2.css"><link rel="stylesheet" href="${canvasUrl}/workbench/workbench.css"><link rel="stylesheet" href="${canvasUrl}/workspace-redesign.css">
 <style>html,body{width:100%;height:100%;margin:0;overflow:hidden}#smoke-canvas{position:absolute;inset:0}</style></head><body>
 <div id="smoke-canvas" data-smoke-selection="preserved">画布状态检查标记</div><main id="smoke-host"></main>
 <script type="module">

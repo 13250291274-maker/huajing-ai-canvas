@@ -53,12 +53,9 @@
     cockpit: "cockpit"
   };
 
-  // [BU] 纯装饰 / 非首屏结构样式：首屏不阻塞渲染，空闲时注入。
+  // [BU] 延迟面板视觉与主题补充层（P5 已收敛合并 v1-upgrade / studio-v18 / huajing-canvas-theme）
   const DEFERRED_STYLES = [
-    "./v1-upgrade.css",
     "./visual-v3.css",
-    "./studio-v18.css",
-    "./huajing-canvas-theme.css",
     "./huajing-panels-theme.css"
   ];
 
@@ -119,7 +116,7 @@
   function keepRedesignStylesLast() {
     try {
       const links = Array.from(global.document.head.querySelectorAll('link[rel="stylesheet"]'));
-      for (const filename of ["huajing-canvas-theme.css", "huajing-panels-theme.css", "workspace-redesign.css"]) {
+      for (const filename of ["huajing-panels-theme.css", "workspace-redesign.css"]) {
         const link = links.find((item) => item.href.includes(filename));
         if (link) global.document.head.appendChild(link);
       }

@@ -35,6 +35,9 @@ jobs:
       - name: Run canvas-next 50/200/500 node performance benchmark
         run: npm run bench:canvas
 
+      - name: Run P5 Playwright dark/light visual regression check
+        run: npm run test:visual
+
       - name: Build unpacked Windows directory
         run: npm run build:dir
 
