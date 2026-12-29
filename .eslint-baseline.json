@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "note": "P0 存量基线：只允许持平或减少，禁止新增违规。",
+  "totalIssues": 78,
+  "files": {
+    "renderer/canvas/canvasHooks.js": {
+      "no-unused-vars": 2
+    },
+    "renderer/canvas/commandDeck.js": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/contentScript.js": {
+      "no-unused-vars": 7
+    },
+    "renderer/canvas/photoshopTransfer.js": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/sliceTool.js": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/statusFocus.js": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/workbench/bootstrap.mjs": {
+      "no-undef": 3,
+      "no-unused-vars": 2
+    },
+    "renderer/canvas/workbench/domain/workflowTemplate.mjs": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/workbench/services/featureSwitches.mjs": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/workbench/services/workflowRunService.mjs": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/workbench/storage/corePortableStorage.mjs": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/workbench/storage/portableBackupService.mjs": {
+      "no-unused-vars": 1
+    },
+    "renderer/canvas/workbench/storage/workbenchDb.mjs": {
+      "no-undef": 1
+    },
+    "renderer/canvas/workbench/ui/assistantPanel.mjs": {
+      "no-unused-vars": 2
+    },
+    "renderer/canvas/workbench/ui/recipePanel.mjs": {
+      "no-unused-vars": 1
+    },
+    "scripts/test-arrange.cjs": {
+      "no-undef": 26
+    },
+    "scripts/test-assistant-browser.cjs": {
+      "no-undef": 4
+    },
+    "scripts/test-chatopens-references.cjs": {
+      "no-undef": 8
+    },
+    "scripts/test-v37.cjs": {
+      "no-undef": 4
+    },
+    "tests/canvas-workbench-ui.test.cjs": {
+      "no-unused-vars": 1
+    },
+    "tests/result-recovery-queue-retry.test.cjs": {
+      "no-unused-vars": 3
+    },
+    "tests/workbench-creative-store.test.cjs": {
+      "no-unused-vars": 2
+    },
+    "tests/workbench-recipe-batch-service.test.cjs": {
+      "no-unused-vars": 1
+    },
+    "tests/workbench-refinement-project-create.test.cjs": {
+      "no-unused-vars": 1
+    },
+    "tests/workbench-selection-alpha-extract.test.cjs": {
+      "no-unused-vars": 1
+    }
+  }
+}

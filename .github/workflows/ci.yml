@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Windows Verify (Tests + Release + Lint + Typecheck)
+    runs-on: windows-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (pinned by .node-version)
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit & contract tests
+        run: npm test
+
+      - name: Verify release metadata
+        run: npm run verify-release
+
+      - name: Run ESLint baseline gate
+        run: npm run lint
+
+      - name: Run JS typecheck baseline gate
+        run: npm run typecheck
+
+      - name: Collect architecture metrics snapshot
+        run: npm run metrics

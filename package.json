@@ -1,13 +1,18 @@
 {
   "name": "jsb-desktop",
   "productName": "画境 AI 画布",
-  "version": "3.11.0",
+  "version": "3.11.1",
   "description": "画境 AI 画布独立 Windows 桌面版",
   "private": true,
   "main": "src/main.js",
   "scripts": {
     "sync-version": "node scripts/sync-version.cjs --sync-files",
     "verify-release": "node scripts/verify-release.cjs",
+    "lint": "node scripts/lint-check.cjs",
+    "lint:update-baseline": "node scripts/lint-check.cjs --update-baseline",
+    "typecheck": "node scripts/typecheck.cjs",
+    "typecheck:update-baseline": "node scripts/typecheck.cjs --update-baseline",
+    "metrics": "node scripts/metrics.cjs",
     "test": "node --test tests/*.cjs",
     "agent-test": "node scripts/agent-test.cjs",
     "prebuild": "node scripts/verify-release.cjs",
@@ -26,8 +31,11 @@
   "devDependencies": {
     "electron": "44.10.2",
     "electron-builder": "26.15.3",
+    "eslint": "10.17.0",
     "fake-indexeddb": "6.2.9",
-    "playwright": "1.62.1"
+    "globals": "17.15.1",
+    "playwright": "1.62.1",
+    "typescript": "7.1.2"
   },
   "dependencies": {
     "ws": "8.22.0"

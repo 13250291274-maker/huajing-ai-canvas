@@ -1,5 +1,13 @@
 # 画境 AI 画布（Huajing AI Canvas）
 
+**3.11.1（当前版本）**　[4.0 路线 P0 工程护栏：CI、静态检查、类型门禁与指标度量](docs/releases/README_RELEASE_3.11.1.md)　|　[完整更新日志](CHANGELOG.md)　|　[4.0 升级方案](docs/release-4.0.0/huajing-4.0-upgrade-plan.md)
+
+**3.11.0**　[大画布自适应降载、离屏节点减负与本地缓存占用统计](docs/releases/README_RELEASE_3.11.0.md)
+
+**3.10.0**　[批量变量矩阵裂变、ZIP 交付弹窗与清单 CSV](docs/releases/README_RELEASE_3.10.0.md)
+
+**3.8.0 / 3.7.0**　[选图清单生命周期与拖拽审片](docs/releases/README_RELEASE_3.8.0.md)　|　[画廊极速审片快捷键与多步撤销](docs/releases/README_RELEASE_3.7.0.md)
+
 **3.6.0 源码版**　[智能网格、对齐吸附和大画布预览](docs/releases/README_RELEASE_3.6.0.md)
 
 **3.5.0 源码版**　[客户选片、A4 选片册与按编号回选](docs/releases/README_RELEASE_3.5.0.md)
@@ -83,7 +91,7 @@
 ### 最新安装包
 
 - **最新版本下载页**：[GitHub Releases（Latest）](https://github.com/13250291274-maker/huajing-ai-canvas/releases/latest)
-- 本次 3.6.0 仅提供源码。公开安装包的版本以下载页为准。
+- 公开安装包的版本以下载页为准；本地源码版可按下方开发者指南直接运行与打包。
 
 ### 系统要求
 
@@ -102,8 +110,12 @@
 
 ## 历史版本与更新日志
 
-所有历史版本的发布说明、测试记录与升级方案均已归档至 `docs/` 目录：
+所有历史版本的发布说明、测试记录与升级方案均已归档至 `docs/` 目录，完整时间线见 [CHANGELOG.md](CHANGELOG.md)：
 
+- **4.0 升级方案**：[3.11.0 → 4.0 升级方案](docs/release-4.0.0/huajing-4.0-upgrade-plan.md)
+- **v3.11.1**：[v3.11.1 更新说明](docs/releases/README_RELEASE_3.11.1.md)
+- **v3.11.0**：[v3.11.0 更新说明](docs/releases/README_RELEASE_3.11.0.md)
+- **v3.10.0**：[v3.10.0 更新说明](docs/releases/README_RELEASE_3.10.0.md)
 - **v2.6.1**：[v2.6.1 更新说明](docs/releases/README_RELEASE_2.6.1.md)
 - **v2.6.0**：[v2.6.0 更新说明](docs/releases/README_RELEASE_2.6.0.md)
 - **v2.5.0**：[全量升级方案](docs/release-2.5.0/huajing-2.5.0-全量升级方案.md)
@@ -123,4 +135,7 @@
 npm ci
 npm test
 npm run verify-release
+npm run lint
+npm run typecheck
+npm run metrics
 ```

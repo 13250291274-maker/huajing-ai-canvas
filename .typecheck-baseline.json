@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "config": "tsconfig.check.json",
+  "note": "P0 存量类型检查基线：新增文件必须 0 错误，已有文件错误数只允许持平或减少。",
+  "totalDiagnostics": 495,
+  "files": {
+    "renderer/canvas/workbench/domain/assetCatalog.mjs": {
+      "TS2339": 7
+    },
+    "renderer/canvas/workbench/domain/batchPlanner.mjs": {
+      "TS2339": 2
+    },
+    "renderer/canvas/workbench/domain/batchProjectCreate.mjs": {
+      "TS2339": 12
+    },
+    "renderer/canvas/workbench/domain/batchProjectGraph.mjs": {
+      "TS2339": 3
+    },
+    "renderer/canvas/workbench/domain/compositionPixels.mjs": {
+      "TS2339": 8
+    },
+    "renderer/canvas/workbench/domain/creationRecipe.mjs": {
+      "TS2339": 10
+    },
+    "renderer/canvas/workbench/domain/creativeVersionIndex.mjs": {
+      "TS2339": 3
+    },
+    "renderer/canvas/workbench/domain/exportPlanner.mjs": {
+      "TS2339": 4
+    },
+    "renderer/canvas/workbench/domain/galleryPreferences.mjs": {
+      "TS2339": 1
+    },
+    "renderer/canvas/workbench/domain/legacyGalleryMigration.mjs": {
+      "TS2339": 1
+    },
+    "renderer/canvas/workbench/domain/legacyWorkflowToCreativeFlow.mjs": {
+      "TS2339": 2
+    },
+    "renderer/canvas/workbench/domain/recipeBatchPlanner.mjs": {
+      "TS2339": 3
+    },
+    "renderer/canvas/workbench/domain/refinementCompositionBridge.mjs": {
+      "TS2339": 8
+    },
+    "renderer/canvas/workbench/domain/refinementDiffHeatmap.mjs": {
+      "TS2339": 4
+    },
+    "renderer/canvas/workbench/domain/refinementGeometry.mjs": {
+      "TS2339": 5
+    },
+    "renderer/canvas/workbench/domain/refinementHitTest.mjs": {
+      "TS2339": 10
+    },
+    "renderer/canvas/workbench/domain/refinementProjectCreate.mjs": {
+      "TS2339": 6
+    },
+    "renderer/canvas/workbench/domain/selectionAlphaExtract.mjs": {
+      "TS2339": 5
+    },
+    "renderer/canvas/workbench/domain/selectionComposition.mjs": {
+      "TS2339": 4
+    },
+    "renderer/canvas/workbench/domain/selectionRefinementPlan.mjs": {
+      "TS2339": 7,
+      "TS2698": 1
+    },
+    "renderer/canvas/workbench/domain/sizeFissionPlanner.mjs": {
+      "TS2339": 25,
+      "TS2353": 1
+    },
+    "renderer/canvas/workbench/domain/textLayer.mjs": {
+      "TS2339": 47
+    },
+    "renderer/canvas/workbench/services/autoBackupService.mjs": {
+      "TS2339": 5
+    },
+    "renderer/canvas/workbench/services/batchCreateService.mjs": {
+      "TS2339": 7
+    },
+    "renderer/canvas/workbench/services/collectionService.mjs": {
+      "TS2339": 29
+    },
+    "renderer/canvas/workbench/services/compositionService.mjs": {
+      "TS2339": 7
+    },
+    "renderer/canvas/workbench/services/creativeAssetService.mjs": {
+      "TS2339": 6
+    },
+    "renderer/canvas/workbench/services/creativeDeliveryExporter.mjs": {
+      "TS2339": 6,
+      "TS2353": 3
+    },
+    "renderer/canvas/workbench/services/creativeDeliverySetService.mjs": {
+      "TS2339": 5
+    },
+    "renderer/canvas/workbench/services/creativeFlowAdapters.mjs": {
+      "TS2339": 11,
+      "TS2353": 1
+    },
+    "renderer/canvas/workbench/services/creativeFlowController.mjs": {
+      "TS2339": 4,
+      "TS2353": 1,
+      "TS2554": 8
+    },
+    "renderer/canvas/workbench/services/creativeFlowRunService.mjs": {
+      "TS2339": 3
+    },
+    "renderer/canvas/workbench/services/creativeFlowRunStoreAdapter.mjs": {
+      "TS2339": 1
+    },
+    "renderer/canvas/workbench/services/creativeReviewService.mjs": {
+      "TS2339": 29
+    },
+    "renderer/canvas/workbench/services/creativeStudioController.mjs": {
+      "TS2339": 8,
+      "TS2554": 15
+    },
+    "renderer/canvas/workbench/services/creativeVersionService.mjs": {
+      "TS2339": 5
+    },
+    "renderer/canvas/workbench/services/exportCoordinator.mjs": {
+      "TS2339": 12,
+      "TS2353": 2
+    },
+    "renderer/canvas/workbench/services/exportJobService.mjs": {
+      "TS2339": 3
+    },
+    "renderer/canvas/workbench/services/featureSwitches.mjs": {
+      "TS2339": 2
+    },
+    "renderer/canvas/workbench/services/production.mjs": {
+      "TS2353": 2,
+      "TS2741": 1
+    },
+    "renderer/canvas/workbench/services/recipeBatchService.mjs": {
+      "TS2339": 12,
+      "TS2353": 7,
+      "TS2554": 1
+    },
+    "renderer/canvas/workbench/services/refinementCompositionBridgeService.mjs": {
+      "TS2339": 4
+    },
+    "renderer/canvas/workbench/services/refinementCoordinator.mjs": {
+      "TS2322": 1,
+      "TS2339": 19,
+      "TS2353": 1
+    },
+    "renderer/canvas/workbench/services/refinementProjectService.mjs": {
+      "TS2339": 1
+    },
+    "renderer/canvas/workbench/services/selectionCompositionService.mjs": {
+      "TS2339": 8,
+      "TS2353": 1
+    },
+    "renderer/canvas/workbench/services/storageCleanerService.mjs": {
+      "TS2339": 4
+    },
+    "renderer/canvas/workbench/services/studioController.mjs": {
+      "TS2339": 9,
+      "TS2554": 2,
+      "TS2739": 1
+    },
+    "renderer/canvas/workbench/services/taskProjection.mjs": {
+      "TS2339": 7
+    },
+    "renderer/canvas/workbench/services/taskQueryService.mjs": {
+      "TS2339": 4,
+      "TS2353": 1
+    },
+    "renderer/canvas/workbench/services/textLayerCompositeService.mjs": {
+      "TS2339": 9,
+      "TS2353": 2
+    },
+    "renderer/canvas/workbench/services/thumbnailService.mjs": {
+      "TS2339": 11
+    },
+    "renderer/canvas/workbench/services/workflowCoordinator.mjs": {
+      "TS2339": 17,
+      "TS2353": 4
+    },
+    "renderer/canvas/workbench/services/workflowRunService.mjs": {
+      "TS2339": 10,
+      "TS2353": 1,
+      "TS2554": 2
+    },
+    "renderer/canvas/workbench/services/workflowTemplateService.mjs": {
+      "TS2339": 1
+    }
+  }
+}

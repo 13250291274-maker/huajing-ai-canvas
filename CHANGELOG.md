@@ -1,0 +1,85 @@
+# 更新日志（CHANGELOG）
+
+本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
+
+## 发版纪律（自 3.11.1 起执行）
+
+- **版本号规则**：破坏性架构/协议变更升 `major`，新增向后兼容功能升 `minor`，纯缺陷修复与工程/稳定性改进升 `patch`。
+- **发布节奏**：两次稳定版之间至少间隔 7 天，避免高频连发；预览版（`-beta` / `-rc`）不受此限制。
+- **版本标记**：每次正式发版必须在对应提交上打 `vX.Y.Z` Git Tag，并同步更新本文件与 `docs/releases/README_RELEASE_X.Y.Z.md`。
+- **发版门禁**：CI 全绿（Node 版本与 `.node-version` 对齐）+ `npm test` + `npm run verify-release` + `npm run lint` + `npm run typecheck` + `npm run metrics`。
+
+---
+
+## [3.11.1] - 2026-12-28
+
+> **4.0 升级路线 P0｜工程护栏（纯工程质量与发版基础设施升级，无业务运行时改动）**
+
+### Added
+- 归档 4.0 升级总方案至 `docs/release-4.0.0/huajing-4.0-upgrade-plan.md`。
+- 新增 GitHub Actions CI（`.github/workflows/ci.yml`），在 `windows-latest` 上按 `.node-version` 固定 Node 版本，自动执行 `npm ci`、`npm test`、`npm run verify-release`、`npm run lint`、`npm run typecheck`、`npm run metrics`。
+- 新增夜间构建冒烟工作流（`.github/workflows/nightly.yml`），自动执行 `npm run build:dir` 与 `node smoke-core.cjs dist/win-unpacked`。
+- 新增 ESLint 扁平配置（`eslint.config.mjs`）及存量基线门禁（`scripts/lint-check.cjs`、`.eslint-baseline.json`），仅拦截新增违规，避免存量噪声。
+- 新增 TypeScript `allowJs + checkJs` 类型检查配置（`tsconfig.check.json`）及存量基线门禁（`scripts/typecheck.cjs`、`.typecheck-baseline.json`），覆盖 `workbench/domain` 与 `workbench/services`。
+- 新增工程架构指标度量脚本（`scripts/metrics.cjs`），采集产物规模、DOM 外挂计数、资源体积、数据契约版本与测试结构快照，并支持 `--json` 与 `--check-against`。
+- 新增本次门禁脚本单元测试（`tests/metrics-script.test.cjs`、`tests/lint-check.test.cjs`、`tests/typecheck.test.cjs`）。
+- 新增本 `CHANGELOG.md` 并确立语义化版本与发版纪律。
+
+### Changed
+- 更新 `README.md` 头部版本入口至 `3.11.1`（补齐 3.7.0–3.11.1 说明链接），并补充开发者门禁命令与 4.0 升级方案入口。
+- 同步 `package.json`、`package-lock.json`、`renderer/canvas/manifest.json`、`renderer/canvas/BUILD_INFO.json` 至 `3.11.1`。
+
+---
+
+## [3.11.0] - 2026-12-24
+- 大画布自适应降载（`<24 normal` / `24–47 heavy` / `>=48 extreme`）与交互瞬时降载。
+- 视口外画布节点 `IntersectionObserver` 渲染减负与安全回收临时 `blob:` URL。
+- 打通工作台「磁盘瘦身管家」占用/受保护资产统计展示与顶栏「节省内存」联动。
+- 详见 `docs/releases/README_RELEASE_3.11.0.md`。
+
+## [3.10.0] - 2026-12-23
+- 批量建任务新增「变量矩阵裂变」（全组合 / 按行配对 + 多画幅比例同步裂变）。
+- ZIP 导出交付弹窗升级与导出清单 CSV 增强。
+- 详见 `docs/releases/README_RELEASE_3.10.0.md`。
+
+## [3.9.0] - 2026-12-23
+- 增强手工切片合成：自动网格、适应缩放、接缝模式与实时预览（对应提交 `b5f02d8`）。
+
+## [3.8.0] - 2026-12-22
+- 本机选图清单全生命周期管理（原地更新、原地重命名、跨机 JSON 导入导出）、拖拽排序审片及选片册复制/自动填充。
+- 详见 `docs/releases/README_RELEASE_3.8.0.md`。
+
+## [3.7.0] - 2026-12-22
+- 结果画廊极速审片快捷键、Shift 连选、画布行列智能排列与多步撤销。
+- 详见 `docs/releases/README_RELEASE_3.7.0.md`。
+
+## [3.6.0] - 2026-12-18
+- 智能网格排列、拖动对齐吸附、大画布预览与缩略图调度；同步合并 3.4.0 / 3.5.0 功能。
+- 详见 `docs/releases/README_RELEASE_3.6.0.md`。
+
+## [3.5.0] & [3.4.0] - 历史源码包说明
+- **说明**：3.4.0（本机选图清单、跨页全选与恢复校验）与 3.5.0（客户选片、A4 选片册与按编号回选）在当年以源码包形式发布，**未在 Git 历史中保留独立提交**，其源码变更统一合入 `3.6.0` 提交 `d6955e1`。
+- 发布说明仍完整保留于 `docs/releases/README_RELEASE_3.4.0.md` 与 `docs/releases/README_RELEASE_3.5.0.md`。
+
+## [3.3.0] - 2026-12-17
+- 结果画廊双图滑杆对比、多页导出、跨页搜索、批次筛选与已选清单排序（合并 3.1.0 / 3.2.0 演进）。
+- 详见 `docs/releases/README_RELEASE_3.3.0.md`。
+
+## [3.0.2] - 2026-12-17
+- ChatOpens 参考图上传修复、结果回传稳定性增强与重叠切片支持。
+- 详见 `docs/releases/README_RELEASE_3.0.2.md`。
+
+## [3.0.0] - 2026-12-17
+- 新增 AI 助手、画布 v3、电商工作流套件及 Gemini 浏览器联动修复。
+- 详见 `docs/releases/README_RELEASE_3.0.0-rc.1.md`。
+
+## [2.6.1] - 2026-12-07
+- 提示词增强器清理过期草稿修复；Git Tag `v2.6.1`。
+- 详见 `docs/releases/README_RELEASE_2.6.1.md`。
+
+## [2.6.0] - 2026-12-02
+- 创作配方升级（变量槽/分类/导入导出）、批量队列与断点续跑、一键尺寸裂变、可编辑文字层（DB v8 / Backup v4）、品牌色板提取与约束。
+- 详见 `docs/releases/README_RELEASE_2.6.0.md`。
+
+## [2.5.0] - 2026-12-01
+- 仓库初始基线版本；Git Tag `v2.5.0`；升级方案归档于 `docs/release-2.5.0/huajing-2.5.0-全量升级方案.md`。
