@@ -350,19 +350,20 @@ test("preset galleries render local preview assets without remote URLs", async (
   const panel = await env.panel.openForNode("task-preview", "presets");
   const filterPreviews = panel.querySelectorAll(".image-control-panel__thumbnail");
   assert.ok(filterPreviews.length > 0);
-  assert.ok(filterPreviews.every((image) => image.getAttribute("src") === "assets/image-controls/filter-gallery-reference.png"));
+  assert.ok(filterPreviews.every((image) => image.getAttribute("src") === "assets/image-controls/filter-gallery-reference.webp"));
+  assert.ok(filterPreviews.every((image) => image.loading === "lazy" && image.decoding === "async"));
   assert.ok(filterPreviews.every((image) => !/^https?:/i.test(image.getAttribute("src"))));
 
   panel.querySelector('[data-preset-tab="function"]').click();
   const functionPreview = panel.querySelector('[data-preview-tile="1"]');
   assert.ok(functionPreview);
-  assert.match(functionPreview.style.backgroundImage, /function-gallery-atlas\.png/);
+  assert.match(functionPreview.style.backgroundImage, /function-gallery-atlas\.webp/);
   assert.doesNotMatch(functionPreview.style.backgroundImage, /https?:/i);
 
   const stylePanel = await env.panel.openForNode("task-style", "styles");
   const stylePreviews = stylePanel.querySelectorAll(".image-control-panel__sprite-preview");
-  assert.ok(stylePreviews.some((preview) => /style-gallery-landscape\.png/.test(preview.style.backgroundImage)));
-  assert.ok(Array.from(stylePreviews).every((preview) => /assets\/image-controls\/.*\.png/.test(preview.style.backgroundImage)));
+  assert.ok(stylePreviews.some((preview) => /style-gallery-landscape\.webp/.test(preview.style.backgroundImage)));
+  assert.ok(Array.from(stylePreviews).every((preview) => /assets\/image-controls\/.*\.webp/.test(preview.style.backgroundImage)));
 });
 
 test("filter cards share the comparison scene and product presets use representative imagery", async () => {
@@ -370,12 +371,12 @@ test("filter cards share the comparison scene and product presets use representa
   const panel = await env.panel.openForNode("task-preview", "presets");
   const filterPreviews = panel.querySelectorAll(".image-control-panel__thumbnail");
   assert.ok(filterPreviews.length > 1);
-  assert.ok(filterPreviews.every((image) => image.getAttribute("src") === "assets/image-controls/filter-gallery-reference.png"));
+  assert.ok(filterPreviews.every((image) => image.getAttribute("src") === "assets/image-controls/filter-gallery-reference.webp"));
 
   panel.querySelector('[data-preset-tab="function"]').click();
   const productPreview = panel.querySelector('[data-preview-tile="1"]');
   assert.ok(productPreview);
-  assert.match(productPreview.style.backgroundImage, /function-gallery-atlas\.png/);
+  assert.match(productPreview.style.backgroundImage, /function-gallery-atlas\.webp/);
 });
 
 test("panel styles keep content scrollable, previews proportional, and keyboard focus visible", () => {

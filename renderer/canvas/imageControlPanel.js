@@ -48,12 +48,12 @@
     cameraSets: "摄影机组合",
   };
   const PREVIEW_IMAGES = {
-    comparison: "assets/image-controls/comparison-scene.png",
-    character: "assets/image-controls/camera-style-reference.png",
-    filter: "assets/image-controls/filter-gallery-reference.png",
+    comparison: "assets/image-controls/comparison-scene.webp",
+    character: "assets/image-controls/camera-style-reference.webp",
+    filter: "assets/image-controls/filter-gallery-reference.webp",
   };
   const PREVIEW_IMAGE_BY_KEY = {
-    "style-underwater-portrait": "assets/image-controls/style-underwater.png",
+    "style-underwater-portrait": "assets/image-controls/style-underwater.webp",
   };
   const PREVIEW_TILE_BY_KEY = {
     "custom-真人": 0,
@@ -61,43 +61,43 @@
     "custom-3D": 4,
   };
   const PREVIEW_ATLAS_DEFAULT = {
-    source: "assets/image-controls/style-gallery-contact-sheet.png",
+    source: "assets/image-controls/style-gallery-contact-sheet.webp",
     columns: 5,
     rows: 4,
     aspect: 1402 / 1122,
   };
   const STYLE_GALLERY_ATLAS = {
-    source: "assets/image-controls/style-gallery-landscape.png",
+    source: "assets/image-controls/style-gallery-landscape.webp",
     columns: 4,
     rows: 5,
     aspect: 3 / 2,
   };
   const ILLUSTRATION_GALLERY_ATLAS = {
-    source: "assets/image-controls/style-gallery-illustration.png",
+    source: "assets/image-controls/style-gallery-illustration.webp",
     columns: 4,
     rows: 4,
     aspect: 3 / 2,
   };
   const CINEMA_GALLERY_ATLAS = {
-    source: "assets/image-controls/style-gallery-cinema.png",
+    source: "assets/image-controls/style-gallery-cinema.webp",
     columns: 4,
     rows: 4,
     aspect: 3 / 2,
   };
   const ILLUSTRATION_GALLERY_ATLAS_2 = {
-    source: "assets/image-controls/style-gallery-illustration-2.png",
+    source: "assets/image-controls/style-gallery-illustration-2.webp",
     columns: 4,
     rows: 4,
     aspect: 3 / 2,
   };
   const FUNCTION_GALLERY_ATLAS = {
-    source: "assets/image-controls/function-gallery-atlas.png",
+    source: "assets/image-controls/function-gallery-atlas.webp",
     columns: 4,
     rows: 4,
     aspect: 3 / 2,
   };
   const RENDER_GALLERY_ATLAS = {
-    source: "assets/image-controls/style-gallery-3d.png",
+    source: "assets/image-controls/style-gallery-3d.webp",
     columns: 3,
     rows: 4,
     aspect: 3 / 2,
@@ -282,6 +282,7 @@
     image.setAttribute("src", source);
     image.alt = alt;
     image.loading = "lazy";
+    image.decoding = "async";
     image.setAttribute("data-preview-image", item.previewRole === "character" ? "character-reference" : "comparison-scene");
     if (PREVIEW_FILTER_KEYS.has(key)) image.setAttribute("data-preview-key", key);
     return image;

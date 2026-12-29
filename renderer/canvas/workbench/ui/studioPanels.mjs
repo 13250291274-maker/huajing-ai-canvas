@@ -1005,6 +1005,67 @@ export function createStudioPanels({ document, onAction = () => {}, uuid = () =>
         `最近清理：释放 ${freedMb} MB（候选/预览 ${latestLog.deletedAssets || 0} 项 · 缩略图 ${latestLog.deletedThumbnails || 0} 项 · 临时文件 ${latestLog.deletedTempFiles || 0} 项）`));
     }
     section.append(cleanerCard);
+
+    // P2 / v3.13.0: 应用内增量更新（稳定版/预览版双通道，无静默下载/安装，安装前强制冷备）
+    const updaterCard = createElement(document, "section", "wb-studio-card");
+    updaterCard.setAttribute("aria-label", "应用更新与发布通道");
+    updaterCard.append(createElement(document, "h3", "wb-studio-card__title", "应用更新（稳定版 / 预览版通道）"));
+    const upd = data.updaterStatus || { status: "idle", channel: "stable", currentVersion: "", signatureMode: "unsigned-sha512" };
+    const updStatusText = (() => {
+      if (upd.status === "checking") return "正在检查 GitHub Releases 更新…";
+      if (upd.status === "available") return `发现新版本 v${upd.availableVersion || "?"}（等待确认下载）`;
+      if (upd.status === "not-available") return "当前已是该通道最新版本。";
+      if (upd.status === "downloading") return `正在下载更新包：${Math.round(upd.progress?.percent || 0)}%`;
+      if (upd.status === "downloaded") return `新版本 v${upd.availableVersion || "?"} 已下载就绪，点击下方按钮将先自动冷备再重启安装。`;
+      if (upd.status === "installing") return "正在启动升级安装程序…";
+      if (upd.status === "unsupported-unpackaged") return "当前为本地源码开发运行，仅安装包支持应用内增量更新。";
+      if (upd.status === "error") return `更新检查/下载失败：${upd.error || "未知原因"}`;
+      return "尚未检查更新（不会在后台自动下载或安装）。";
+    })();
+    updaterCard.append(createElement(document, "p", "wb-content__copy",
+      `当前版本：${upd.currentVersion || "本地"} · 通道：${upd.channel === "preview" ? "预览版 (preview)" : "稳定版 (stable)"} · 校验模式：无签名 sha512`));
+    updaterCard.append(createElement(document, "p", "wb-content__copy", updStatusText));
+    const updActions = createElement(document, "div", "wb-studio-actions");
+    const channelSelect = createElement(document, "select", "wb-input");
+    channelSelect.setAttribute("aria-label", "更新发布通道");
+    channelSelect.setAttribute("data-updater-channel", "1");
+    [
+      { value: "stable", label: "稳定版通道 (stable)" },
+      { value: "preview", label: "预览版通道 (preview)" }
+    ].forEach((optDef) => {
+      const opt = createElement(document, "option", "", optDef.label);
+      opt.value = optDef.value;
+      if ((upd.channel || "stable") === optDef.value) opt.selected = true;
+      channelSelect.append(opt);
+    });
+    channelSelect.disabled = upd.status === "downloading" || upd.status === "installing";
+    channelSelect.addEventListener("change", () => send("updater-set-channel", { channel: channelSelect.value }));
+    const checkUpdBtn = createButton(document, "updater-check", "检查更新");
+    checkUpdBtn.disabled = upd.status === "checking" || upd.status === "downloading" || upd.status === "installing";
+    checkUpdBtn.addEventListener("click", () => send("updater-check", {}));
+    const downloadUpdBtn = createButton(document, "updater-download", "确认下载更新", "wb-button wb-button--quiet");
+    downloadUpdBtn.disabled = upd.status !== "available";
+    downloadUpdBtn.addEventListener("click", () => send("updater-download", {}));
+    const installUpdBtn = createButton(document, "updater-install", "冷备并重启安装");
+    installUpdBtn.disabled = upd.status !== "downloaded" || busy;
+    installUpdBtn.addEventListener("click", () => send("updater-install", {}));
+    updActions.append(channelSelect, checkUpdBtn, downloadUpdBtn, installUpdBtn);
+    updaterCard.append(updActions);
+    section.append(updaterCard);
+
+    // P2 / v3.13.0: 本地诊断包导出（脱敏、绝不自动上传）
+    const diagCard = createElement(document, "section", "wb-studio-card");
+    diagCard.setAttribute("aria-label", "本地诊断包");
+    diagCard.append(createElement(document, "h3", "wb-studio-card__title", "本地诊断包与崩溃日志"));
+    diagCard.append(createElement(document, "p", "wb-content__copy",
+      "一键打包运行日志、失败诊断、回传追踪、版本环境与本地崩溃转储清单为脱敏 ZIP。默认仅保存到本地，绝不自动上传，也不包含 Cookie、密钥或作品原图。"));
+    const diagActions = createElement(document, "div", "wb-studio-actions");
+    const exportDiagBtn = createButton(document, "export-diagnostic-bundle", "导出本地诊断包 (.zip)");
+    exportDiagBtn.addEventListener("click", () => send("export-diagnostic-bundle", {}));
+    diagActions.append(exportDiagBtn);
+    diagCard.append(diagActions);
+    section.append(diagCard);
+
     container.append(section);
   }
 

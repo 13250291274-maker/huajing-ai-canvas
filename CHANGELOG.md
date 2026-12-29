@@ -11,6 +11,23 @@
 
 ---
 
+## [3.13.0] - 2026-12-29
+
+> **4.0 升级路线 P2｜交付与运维（自动更新、本地诊断包、崩溃本地落盘与安装包瘦身）**
+
+### Added
+- 新增主进程自动更新服务 `src/platform/autoUpdaterService.js`（接入 `electron-updater@6.8.11`），支持 `stable` / `preview` 双通道持久化、人工确认下载、无签名 sha512 校验、安装前强制冷备门禁与非静默 NSIS 升级。
+- 新增 `src/platform/diagnosticBundleSink.js`，主进程启用纯本地 `crashReporter`（`uploadToServer: false`，写入便携 `<temp>/crashes`）并提供纯 Node 脱敏 ZIP 诊断包本地导出（剥离 Cookie/Token/密钥/图片 Base64，绝不自动上传）。
+- 预加载桥接 `src/preload-canvas.js` 与工作台「备份与维护」页签（`studioPanels.mjs`、`bootstrap.mjs`）新增应用更新与本地诊断包入口，不新增顶栏按钮。
+- 新增单元测试 `tests/auto-updater-service.test.cjs` 与 `tests/diagnostic-bundle-sink.test.cjs`。
+
+### Changed
+- 将 `renderer/canvas/assets/image-controls/` 12 张示例/精灵 PNG 转为高画质 WebP（1440px，q=84），内置图片体积由 **33.68 MB 降至 3.24 MB（净省 30.44 MB）**，并开启 `loading="lazy"` + `decoding="async"`。
+- 收紧 `electron-builder.yml` 与 `electron-builder.preview.yml`：配置 `electronLanguages: [zh-CN, en-US]`、排除非运行时文档/临时文件，并配置 GitHub Releases `publish`。
+- 同步版本号至 `3.13.0`。
+
+---
+
 ## [3.12.0] - 2026-12-29
 
 > **4.0 升级路线 P1｜后台去产物化、数据层模块化与潜伏缺陷修复（无新增业务功能，DB/备份版本不变）**

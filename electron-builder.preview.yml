@@ -7,12 +7,23 @@ extraMetadata:
 artifactName: Huajing-AI-Canvas-${version}-${os}-${arch}.${ext}
 asar: true
 compression: normal
+electronLanguages:
+  - zh-CN
+  - en-US
 directories:
   output: dist-preview
+publish:
+  - provider: github
+    owner: 13250291274-maker
+    repo: huajing-ai-canvas
+    releaseType: prerelease
 files:
   - package.json
   - src/**
   - renderer/canvas/**
+  - "!renderer/canvas/**/*.md"
+  - "!renderer/canvas/**/*.tmp"
+  - "!renderer/canvas/**/*.bak"
 win:
   icon: icon.ico
   target:

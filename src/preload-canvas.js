@@ -12,6 +12,7 @@ const photoshopStatusListeners = new Map();
 const workbenchExportProgressListeners = new Map();
 const watchFolderFileListeners = new Map();
 const watchFolderStatusListeners = new Map();
+const updaterStatusListeners = new Map();
 
 ipcRenderer.on('jsb:runtime:canvas-message', (_event, request) => {
   if (!request || typeof request !== 'object' || typeof request.requestId !== 'string' || !request.requestId) return;
@@ -59,6 +60,13 @@ ipcRenderer.on('jsb:watch-folder:file', (_event, payload) => {
 ipcRenderer.on('jsb:watch-folder:status', (_event, status) => {
   for (const listener of watchFolderStatusListeners.values()) {
     try { listener(status); } catch (error) { console.error('Watch folder status listener failed:', error); }
+  }
+});
+
+ipcRenderer.on('jsb:updater:status', (_event, status) => {
+  if (!status || typeof status !== 'object') return;
+  for (const listener of updaterStatusListeners.values()) {
+    try { listener(status); } catch (error) { console.error('Updater status listener failed:', error); }
   }
 });
 
@@ -201,6 +209,19 @@ const bridge = Object.freeze({
     return id;
   },
   removeWatchFolderListener: (id) => watchFolderFileListeners.delete(id) || watchFolderStatusListeners.delete(id),
+  getUpdaterStatus: () => ipcRenderer.invoke('jsb:updater:get-status'),
+  setUpdaterChannel: (channel) => ipcRenderer.invoke('jsb:updater:set-channel', channel),
+  checkForUpdates: () => ipcRenderer.invoke('jsb:updater:check'),
+  downloadUpdate: () => ipcRenderer.invoke('jsb:updater:download'),
+  installUpdate: (payload) => ipcRenderer.invoke('jsb:updater:install', payload),
+  onUpdaterStatus: (listener) => {
+    if (typeof listener !== 'function') throw new TypeError('Updater status listener must be a function');
+    const id = ++nextListenerId;
+    updaterStatusListeners.set(id, listener);
+    return id;
+  },
+  removeUpdaterStatus: (id) => updaterStatusListeners.delete(id),
+  exportDiagnosticBundle: (payload) => ipcRenderer.invoke('jsb:diagnostics:export-bundle', payload),
   onWorkbenchExportProgress: (listener) => {
     if (typeof listener !== 'function') throw new TypeError('Workbench export progress listener must be a function');
     const id = ++nextListenerId;

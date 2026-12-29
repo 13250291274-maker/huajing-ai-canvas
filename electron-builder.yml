@@ -3,12 +3,23 @@ productName: 画境 AI 画布
 artifactName: Huajing-AI-Canvas-${version}-${os}-${arch}.${ext}
 asar: true
 compression: normal
+electronLanguages:
+  - zh-CN
+  - en-US
 directories:
   output: dist
+publish:
+  - provider: github
+    owner: 13250291274-maker
+    repo: huajing-ai-canvas
+    releaseType: release
 files:
   - package.json
   - src/**
   - renderer/canvas/**
+  - "!renderer/canvas/**/*.md"
+  - "!renderer/canvas/**/*.tmp"
+  - "!renderer/canvas/**/*.bak"
 win:
   icon: icon.ico
   target:

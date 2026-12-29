@@ -595,6 +595,8 @@ export function installWorkbench(windowObject = globalThis) {
       const gate = coreWriteGate?.getStatus?.();
       shell?.setStudioData({ backupTransfer: transfer, backupBusy: false,
         backupGateError: gate?.locked && !transfer ? (gate.error || "转移日志尚未核实，画布写入保持暂停。") : "" });
+      const updaterStatus = await windowObject.jsbDesktop?.getUpdaterStatus?.().catch(() => null);
+      if (updaterStatus) shell?.setStudioData({ updaterStatus });
       return transfer;
     } catch (error) {
       coreWriteGate?.failClosed?.(error);
@@ -1163,6 +1165,90 @@ export function installWorkbench(windowObject = globalThis) {
         return summary;
       } catch (error) {
         const msg = error instanceof Error ? error.message : "磁盘瘦身操作失败。";
+        shell?.setStatus(msg);
+        return { status: "rejected", error: msg };
+      }
+    }
+    if (["updater-set-channel", "updater-check", "updater-download", "updater-install"].includes(action)) {
+      const desktop = windowObject.jsbDesktop;
+      if (!desktop?.getUpdaterStatus) {
+        shell?.setStatus("当前环境未提供桌面端自动更新服务。");
+        return { status: "unavailable" };
+      }
+      try {
+        if (action === "updater-set-channel") {
+          const next = await desktop.setUpdaterChannel(payload?.channel);
+          shell?.setStudioData({ updaterStatus: next });
+          shell?.setStatus(`已切换更新通道为：${next.channel === "preview" ? "预览版 (preview)" : "稳定版 (stable)"}。`);
+          return next;
+        }
+        if (action === "updater-check") {
+          shell?.setStatus("正在检查新版本…");
+          const next = await desktop.checkForUpdates();
+          shell?.setStudioData({ updaterStatus: next });
+          if (next.status === "available") shell?.setStatus(`发现新版本 v${next.availableVersion}，确认后可开始下载。`);
+          else if (next.status === "not-available") shell?.setStatus("当前已是最新版本。");
+          else if (next.error) shell?.setStatus(next.error);
+          return next;
+        }
+        if (action === "updater-download") {
+          shell?.setStatus("已确认下载更新包，请保持程序打开…");
+          const next = await desktop.downloadUpdate();
+          shell?.setStudioData({ updaterStatus: next });
+          if (next.status === "downloaded") shell?.setStatus(`v${next.availableVersion} 下载完成，点击「冷备并重启安装」完成升级。`);
+          else if (next.error) shell?.setStatus(next.error);
+          return next;
+        }
+        // updater-install：严格执行安装前自动冷备门禁
+        shell?.setStatus("安装前正在执行安全冷备，请稍候…");
+        let backupId = null;
+        if (autoBackupService?.getConfig?.()?.targetDir) {
+          const backupRun = await autoBackupService.runBackupNow();
+          if (!backupRun || backupRun.status !== "completed") {
+            throw new Error(`安装前自动冷备未完成：${backupRun?.error || "未知原因"}，已中止安装。`);
+          }
+          backupId = backupRun.snapshotId || null;
+        } else {
+          const exported = await runPortableBackupAction("export-portable-backup");
+          if (!exported || exported.status !== "exported") {
+            throw new Error("未完成安装前便携备份，已取消重启安装以保护本地数据。");
+          }
+          backupId = exported.filePath || "portable-export";
+        }
+        const installed = await desktop.installUpdate({ preInstallBackupVerified: true, backupId });
+        shell?.setStudioData({ updaterStatus: installed });
+        shell?.setStatus("冷备已完成，正在启动安装向导…");
+        return installed;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "自动更新操作失败。";
+        shell?.setStatus(msg);
+        return { status: "rejected", error: msg };
+      }
+    }
+    if (action === "export-diagnostic-bundle") {
+      const desktop = windowObject.jsbDesktop;
+      if (!desktop?.exportDiagnosticBundle) {
+        shell?.setStatus("当前环境不支持导出本地诊断包。");
+        return { status: "unavailable" };
+      }
+      try {
+        shell?.setStatus("正在收集脱敏运行日志并生成本地诊断包…");
+        const diagResp = await sendMessage({ type: "GET_DIAGNOSTICS" }).catch(() => null);
+        const queueResp = await sendMessage({ type: "GET_QUEUE_SNAPSHOT" }).catch(() => null);
+        const out = await desktop.exportDiagnosticBundle({
+          diagnostics: Array.isArray(diagResp?.entries) ? diagResp.entries : [],
+          returnTrace: Array.isArray(diagResp?.returnTrace) ? diagResp.returnTrace : [],
+          failures: Array.isArray(diagResp?.failureEntries) ? diagResp.failureEntries : [],
+          queueSnapshot: queueResp?.snapshot || null
+        });
+        if (out?.canceled) {
+          shell?.setStatus("已取消导出诊断包。");
+        } else {
+          shell?.setStatus(`已导出本地脱敏诊断包（${((out?.bytes || 0) / 1024).toFixed(1)} KB，绝不自动上传）。`);
+        }
+        return out;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "导出本地诊断包失败。";
         shell?.setStatus(msg);
         return { status: "rejected", error: msg };
       }
@@ -2016,6 +2102,9 @@ export function installWorkbench(windowObject = globalThis) {
       return state;
     },
     getState: router.getState
+  });
+  windowObject.jsbDesktop?.onUpdaterStatus?.((updaterStatus) => {
+    shell?.setStudioData({ updaterStatus });
   });
   windowObject.__jsbCanvasWorkbenchUI = api;
   return api;

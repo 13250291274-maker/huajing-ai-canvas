@@ -356,7 +356,7 @@
 }
 
 .image-control-panel__sprite-preview {
-  background-image: url("./assets/image-controls/style-gallery-contact-sheet.png");
+  background-image: url("assets/image-controls/style-gallery-contact-sheet.webp");
   background-repeat: no-repeat;
   filter: none !important;
 }

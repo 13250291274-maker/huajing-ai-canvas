@@ -9,6 +9,7 @@ const {
   BrowserWindow,
   Menu,
   Notification,
+  crashReporter,
   dialog,
   ipcMain,
   session,
@@ -33,6 +34,8 @@ const { createWorkbenchBackupSink } = require('./platform/workbenchBackupSink');
 const { createAutoBackupSink } = require('./platform/autoBackupSink');
 const { createTempCacheCleaner } = require('./platform/tempCacheCleaner');
 const { createWatchFolderService } = require('./platform/watchFolderService');
+const { createAutoUpdaterService } = require('./platform/autoUpdaterService');
+const { configureLocalCrashReporter, createDiagnosticBundleSink } = require('./platform/diagnosticBundleSink');
 
 const LEGACY_APP_NAME = '杰视帮GPT压榨器桌面版';
 const APP_TITLE = resolveDesktopAppName(app.getVersion(), '画境 AI 画布', app.getName());
@@ -61,6 +64,8 @@ let backgroundReady = false;
 let storage = null;
 let tabs = null;
 let alarms = null;
+let autoUpdaterService = null;
+let diagnosticBundleSink = null;
 const configuredChatOpensPartitions = new Set();
 const configuredAiProviderSessions = new Set();
 const pendingRuntimeMessages = new Map();
@@ -1182,6 +1187,36 @@ function registerIpc() {
     }
     return { ok: true };
   });
+  handleChannel('jsb:updater:get-status', (event) => {
+    assertCanvasSender(event);
+    if (!autoUpdaterService) throw new Error('自动更新服务尚未就绪。');
+    return autoUpdaterService.getStatus();
+  });
+  handleChannel('jsb:updater:set-channel', (event, channel) => {
+    assertCanvasSender(event);
+    if (!autoUpdaterService) throw new Error('自动更新服务尚未就绪。');
+    return autoUpdaterService.setChannel(channel);
+  });
+  handleChannel('jsb:updater:check', (event) => {
+    assertCanvasSender(event);
+    if (!autoUpdaterService) throw new Error('自动更新服务尚未就绪。');
+    return autoUpdaterService.checkForUpdates();
+  });
+  handleChannel('jsb:updater:download', (event) => {
+    assertCanvasSender(event);
+    if (!autoUpdaterService) throw new Error('自动更新服务尚未就绪。');
+    return autoUpdaterService.downloadUpdate();
+  });
+  handleChannel('jsb:updater:install', (event, payload) => {
+    assertCanvasSender(event);
+    if (!autoUpdaterService) throw new Error('自动更新服务尚未就绪。');
+    return autoUpdaterService.installUpdate(payload || {});
+  });
+  handleChannel('jsb:diagnostics:export-bundle', (event, payload) => {
+    assertCanvasSender(event);
+    if (!diagnosticBundleSink) throw new Error('本地诊断包导出服务尚未就绪。');
+    return diagnosticBundleSink.exportBundle(payload || {});
+  });
   handleChannel('jsb:network:fetch', async (event, url, options = {}) => {
     assertBackgroundSender(event);
     let parsed;
@@ -1321,6 +1356,29 @@ if (!hasSingleInstanceLock) {
   packagedPathsConfigured.then(() => app.whenReady()).then(async () => {
     registerCanvasProtocol();
     const userDataPath = app.getPath('userData');
+    const crashesDirectory = path.join(app.getPath('temp'), 'crashes');
+    configureLocalCrashReporter({
+      app,
+      crashReporter,
+      crashesDirectory,
+      productName: APP_TITLE
+    });
+    autoUpdaterService = createAutoUpdaterService({
+      app,
+      userDataPath,
+      emitStatus: (status) => {
+        if (canvasWindow && !canvasWindow.isDestroyed()) {
+          canvasWindow.webContents.send('jsb:updater:status', status);
+        }
+      }
+    });
+    diagnosticBundleSink = createDiagnosticBundleSink({
+      app,
+      dialog,
+      getOwner: () => canvasWindow && !canvasWindow.isDestroyed() ? canvasWindow : undefined,
+      getCrashesDirectory: () => crashesDirectory,
+      getUpdaterStatus: () => autoUpdaterService?.getStatus() || null
+    });
     storage = new DesktopStorage(path.join(userDataPath, 'extension-storage.json'));
     await storage.ready;
     storage.onChanged.addListener(broadcastStorageChange);
